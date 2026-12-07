@@ -1,21 +1,20 @@
 #stdlib::io;
-#db;
-
-fn show(r: Result<str, str>) {
-    r => { Result::Ok(v) => io::writeln(v), Result::Err(e) => io::writeln(e), };
-}
+#store;
+#persist;
 
 fn main() {
-    $d = db::Db::new();
-    d = db::put(d, "a", "1");
-    d = db::begin(d);
-    d = db::put(d, "a", "2");
-    show(db::get(d, "a"));
-    db::rollback(d) => { Result::Ok(x) => { d = x; }, Result::Err(e) => io::writeln(e), };
-    show(db::get(d, "a"));
-    $t = db::snapshot(d);
-    d = t.db;
-    d = db::put(d, "a", "3");
-    show(db::get_in(d, t.id, "a"));
-    show(db::get(d, "a"));
+    $s = store::Store::empty();
+    s = store::put(s, "a", "1");
+    s = store::put(s, "b", "two\twords");
+    s = store::put(s, "e", "");
+    io::writeln(persist::encode(s));
+    persist::save("/tmp/vkv_t.db", s) => { Result::Ok(n) => io::writeln(n), Result::Err(e) => io::writeln(e), };
+    persist::load("/tmp/vkv_t.db") => {
+        Result::Ok(t) => {
+            io::writeln(store::size(t));
+            store::get(t, "b") => { Result::Ok(v) => io::writeln(v), Result::Err(e) => io::writeln(e), };
+        },
+        Result::Err(e) => io::writeln(e),
+    };
+    persist::load("/tmp/nope.db") => { Result::Ok(t) => io::writeln("??"), Result::Err(e) => io::writeln(e), };
 }

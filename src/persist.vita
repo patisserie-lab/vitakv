@@ -1,0 +1,49 @@
+// Layer 3: saving and loading a Store as text.
+//
+// Format: one entry per line, `key<TAB>value<LF>`. Keys never contain
+// whitespace (the CLI splits on it). A value may contain tabs: the key ends
+// at the FIRST tab. Values never contain a newline.
+
+#stdlib::file;
+#stdlib::string;
+#store;
+
+@fn encode(s: store::Store) -> str {
+    $out = "";
+    $i: usize = 0;
+    $n = store::size(s);
+    * i < n {
+        out = str::format("{}{}\t{}\n", out, store::key_at(s, i), store::value_at(s, i));
+        i += 1;
+    }
+    out
+}
+
+@fn decode(text: str) -> Result<store::Store, str> {
+    $s = store::Store::empty();
+    $bad = false;
+    * line: text.split("\n") {
+        ? line.byte_len() > 0 {
+            line.contains("\t") ? {
+                s = store::put(s, line.before("\t"), line.after("\t"));
+            }! {
+                bad = true;
+            }
+        }
+    }
+    bad ? { Result::Err("corrupt file") }! { Result::Ok(s) }
+}
+
+@fn save(path: str, s: store::Store) -> Result<usize, str> {
+    file::write(path, encode(s));
+    Result::Ok(store::size(s))
+}
+
+// file::read terminates the program on failure, so check first.
+@fn load(path: str) -> Result<store::Store, str> {
+    file::is_file(path) ? {
+        decode(file::read(path))
+    }! {
+        Result::Err("no such file")
+    }
+}
