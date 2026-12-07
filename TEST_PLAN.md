@@ -1,0 +1,53 @@
+# vitakv Test Plan — Macaron
+
+Coverage status (vita b3689b5): `tests/cases/unicode`, `crlf`, `nest`, `loadpath` added and pass in interpreter, native -O0 and -O2 (10/10). Bugs found: `tests/known_bugs/` and VN-015.
+
+Goal: verify vitakv behaves correctly, and surface vita language bugs (esp. shared values / copy-on-write, interpreter vs native).
+Every test runs twice: `vitac run` and native binary; outputs must be byte-identical (diff = bug, log in VITA_NOTES.md).
+
+## 1. Basic store
+- set/get/delete, overwrite, get missing key, delete missing key
+- empty key, empty value, very long key/value (1 MB), unicode/emoji, whitespace, newline in value
+- 100k keys insert then read all (perf + correctness)
+
+## 2. Snapshot (COW core)
+- S1: snapshot, then write to live store -> snapshot unchanged
+- S2: write after snapshot to the SAME key many times -> snapshot still old value
+- S3: snapshot of snapshot (chain 3-10 deep), mutate each layer, check isolation
+- S4: two snapshots taken at same moment, mutate one copy only
+- S5: delete key after snapshot -> key still in snapshot
+- S6: drop/free snapshot then keep using live store (use-after-free / refcount)
+- S7: 10k snapshots in a loop (memory growth, refcount leaks)
+
+## 3. Transaction
+- T1: begin/commit -> visible; begin/rollback -> invisible
+- T2: read-your-own-writes inside tx
+- T3: nested tx: inner rollback + outer commit, inner commit + outer rollback
+- T4: snapshot taken inside tx, then rollback -> snapshot keeps tx-time state
+- T5: commit/rollback with no open tx -> clean error, no crash
+- T6: tx that set+delete same key, delete+set same key
+
+## 4. Aliasing (where vita bugs likely hide)
+- A1: value bound to two variables, mutate one -> other unchanged
+- A2: nested collection (map in list in map) shared, mutate deep inner field
+- A3: pass value into function, mutate inside -> caller unchanged
+- A4: return internal value from store, mutate it -> store unchanged
+- A5: self-assignment / swap (`a = a`, swap via temp)
+- A6: mutate collection while iterating over it
+
+## 5. CLI (stdin)
+- unknown command, wrong arg count, blank lines, trailing spaces, CRLF, EOF mid-command
+- quoted values with spaces, escaped quotes
+- huge input piped (100k lines)
+
+## 6. Differential / fuzz
+- random command sequences (fixed seed) vs a reference model (simple Python dict impl), compare outputs
+- same sequence under `vitac run` and native
+
+## Bug report format (VITA_NOTES.md)
+type (crash / wrong result / confusing error / slow), vita commit, minimal repro code, expected, actual, found by
+
+
+## Notes on the fuzz model
+- `tests/fuzz/model.py` splits words on any whitespace, but vitakv splits on spaces only, so `SET t<TAB>x 1` gives OK in the model and `ERR key may not contain a tab` in vitakv. Keep tabs out of fuzz keys or make the model split on spaces.
+- The model has no SAVE/LOAD, so persistence stays in fixed cases only.

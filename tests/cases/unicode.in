@@ -1,0 +1,20 @@
+SET คีย์ ค่าภาษาไทย
+GET คีย์
+SET 🙂 😀😃
+GET 🙂
+SET ключ значение с пробелами
+GET ключ
+SET é combining
+GET é
+GET é
+SET k ก ข  ค
+GET k
+set ไทย x
+KEYS
+COUNT
+SNAPSHOT
+SET คีย์ เปลี่ยน
+SGET 1 คีย์
+GET คีย์
+DEL 🙂
+GET 🙂
