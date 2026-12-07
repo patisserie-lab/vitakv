@@ -1,0 +1,8 @@
+
+  
+set lower case
+get lower
+FROB
+SET
+SET onlykey
+GET onlykey

@@ -1,0 +1,12 @@
+SET k v1
+SET tab one	two
+SET empty
+SAVE vkv_test.db
+SET k changed
+LOAD vkv_test.db
+GET k
+GET tab
+COUNT
+LOAD nope.db
+QUIT
+SET never printed

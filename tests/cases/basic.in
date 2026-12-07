@@ -1,0 +1,12 @@
+SET a 1
+SET b hello world
+GET a
+GET b
+GET missing
+COUNT
+SET a 2
+GET a
+DEL b
+DEL b
+COUNT
+KEYS

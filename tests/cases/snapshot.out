@@ -1,0 +1,17 @@
+OK
+SNAPSHOT 1
+OK
+OK
+SNAPSHOT 2
+OK
+1
+(nil)
+2
+ERR no such snapshot
+(nil)
+OK
+2
+3
+OK
+1
+ERR bad snapshot id
