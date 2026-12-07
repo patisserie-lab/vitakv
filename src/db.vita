@@ -1,0 +1,139 @@
+// Layer 2: snapshots and transactions on top of the store.
+//
+// Db is a value too. Saving a Store inside a Db (as a snapshot or as the
+// rollback point of a transaction) is just another binding to the same
+// value; nothing is copied until somebody writes.
+
+#store;
+
+// Rollback points, innermost first.
+// (Variants carry a single payload, so each frame is a struct.)
+@enum Saved { Nothing, Frame(Frame) }
+@struct Frame { before: store::Store, outer: Saved }
+
+// Named snapshots (numeric ids), newest first.
+@enum Snaps { NoSnap, Snap(SnapEntry) }
+@struct SnapEntry { id: usize, state: store::Store, rest: Snaps }
+
+@struct Db {
+    cur: store::Store,
+    saved: Saved,
+    snaps: Snaps,
+    next_id: usize,
+}
+
+impl Db {
+    @fn new() -> Db {
+        .{ cur = store::Store::empty(), saved = Saved::Nothing, snaps = Snaps::NoSnap, next_id = 1 }
+    }
+}
+
+// ---- plain key access -------------------------------------------------
+
+@fn get(db: Db, key: str) -> Result<str, str> { store::get(db.cur, key) }
+
+@fn put(db: Db, key: str, value: str) -> Db {
+    db.cur = store::put(db.cur, key, value);
+    db
+}
+
+// Err when the key does not exist.
+@fn delete(db: Db, key: str) -> Result<Db, str> {
+    store::has(db.cur, key) ? {
+        db.cur = store::delete(db.cur, key);
+        Result::Ok(db)
+    }! {
+        Result::Err("not found")
+    }
+}
+
+@fn count(db: Db) -> usize { store::size(db.cur) }
+
+// ---- transactions -----------------------------------------------------
+
+@fn begin(db: Db) -> Db {
+    db.saved = Saved::Frame(Frame { before = db.cur, outer = db.saved });
+    db
+}
+
+// Keeps the changes made since the matching begin().
+@fn commit(db: Db) -> Result<Db, str> {
+    db.saved => {
+        Saved::Nothing => Result::Err("no transaction"),
+        Saved::Frame(f) => {
+            db.saved = f.outer;
+            Result::Ok(db)
+        },
+    }
+}
+
+// Throws away the changes made since the matching begin().
+@fn rollback(db: Db) -> Result<Db, str> {
+    db.saved => {
+        Saved::Nothing => Result::Err("no transaction"),
+        Saved::Frame(f) => {
+            db.cur = f.before;
+            db.saved = f.outer;
+            Result::Ok(db)
+        },
+    }
+}
+
+@fn depth(db: Db) -> usize { depth_of(db.saved) }
+
+fn depth_of(s: Saved) -> usize {
+    s => {
+        Saved::Nothing => 0,
+        Saved::Frame(f) => 1 + depth_of(f.outer),
+    }
+}
+
+// ---- snapshots --------------------------------------------------------
+
+// Returns the new db and the snapshot id.
+@struct Taken { db: Db, id: usize }
+
+@fn snapshot(db: Db) -> Taken {
+    $id = db.next_id;
+    db.snaps = Snaps::Snap(SnapEntry { id = id, state = db.cur, rest = db.snaps });
+    db.next_id = id + 1;
+    Taken { db = db, id = id }
+}
+
+fn find_snap(s: Snaps, id: usize) -> Result<store::Store, str> {
+    s => {
+        Snaps::NoSnap => Result::Err("no such snapshot"),
+        Snaps::Snap(e) => {
+            e.id == id ? { Result::Ok(e.state) }! { find_snap(e.rest, id) }
+        },
+    }
+}
+
+// Read a key as it was when snapshot `id` was taken.
+@fn get_in(db: Db, id: usize, key: str) -> Result<str, str> {
+    find_snap(db.snaps, id) => {
+        Result::Ok(st) => store::get(st, key),
+        Result::Err(e) => Result::Err(e),
+    }
+}
+
+// Make the snapshot the current state (inside a transaction this is
+// undone by rollback like any other write).
+@fn restore(db: Db, id: usize) -> Result<Db, str> {
+    find_snap(db.snaps, id) => {
+        Result::Ok(st) => {
+            db.cur = st;
+            Result::Ok(db)
+        },
+        Result::Err(e) => Result::Err(e),
+    }
+}
+
+// ---- iteration (used by persistence and KEYS) -------------------------
+
+@fn current(db: Db) -> store::Store { db.cur }
+
+@fn with_store(db: Db, s: store::Store) -> Db {
+    db.cur = s;
+    db
+}

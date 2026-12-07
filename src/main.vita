@@ -1,13 +1,21 @@
 #stdlib::io;
-#store;
+#db;
 
-// Temporary smoke test; replaced by the CLI in a later commit.
+fn show(r: Result<str, str>) {
+    r => { Result::Ok(v) => io::writeln(v), Result::Err(e) => io::writeln(e), };
+}
+
 fn main() {
-    $s = store::Store::empty();
-    s = store::put(s, "a", "1");
-    $snap = s;
-    s = store::put(s, "b", "2");
-    s = store::put(s, "a", "one");
-    io::writeln(store::size(s));
-    io::writeln(store::size(snap));
+    $d = db::Db::new();
+    d = db::put(d, "a", "1");
+    d = db::begin(d);
+    d = db::put(d, "a", "2");
+    show(db::get(d, "a"));
+    db::rollback(d) => { Result::Ok(x) => { d = x; }, Result::Err(e) => io::writeln(e), };
+    show(db::get(d, "a"));
+    $t = db::snapshot(d);
+    d = t.db;
+    d = db::put(d, "a", "3");
+    show(db::get_in(d, t.id, "a"));
+    show(db::get(d, "a"));
 }
