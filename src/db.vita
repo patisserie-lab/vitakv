@@ -81,11 +81,22 @@ impl Db {
 
 @fn depth(db: Db) -> usize { depth_of(db.saved) }
 
+// Iterative on purpose: a recursive version overflows the interpreter's
+// stack after a few dozen levels (see VITA_NOTES.md, VN-003).
 fn depth_of(s: Saved) -> usize {
-    s => {
-        Saved::Nothing => 0,
-        Saved::Frame(f) => 1 + depth_of(f.outer),
+    $node = s;
+    $n: usize = 0;
+    $go = true;
+    * go {
+        node => {
+            Saved::Nothing => { go = false; },
+            Saved::Frame(f) => {
+                n += 1;
+                node = f.outer;
+            },
+        };
     }
+    n
 }
 
 // ---- snapshots --------------------------------------------------------
@@ -100,13 +111,25 @@ fn depth_of(s: Saved) -> usize {
     Taken { db = db, id = id }
 }
 
+// Iterative for the same reason as depth_of.
 fn find_snap(s: Snaps, id: usize) -> Result<store::Store, str> {
-    s => {
-        Snaps::NoSnap => Result::Err("no such snapshot"),
-        Snaps::Snap(e) => {
-            e.id == id ? { Result::Ok(e.state) }! { find_snap(e.rest, id) }
-        },
+    $node = s;
+    $found: Result<store::Store, str> = Result::Err("no such snapshot");
+    $go = true;
+    * go {
+        node => {
+            Snaps::NoSnap => { go = false; },
+            Snaps::Snap(e) => {
+                ? e.id == id {
+                    found = Result::Ok(e.state);
+                    go = false;
+                }! {
+                    node = e.rest;
+                }
+            },
+        };
     }
+    found
 }
 
 // Read a key as it was when snapshot `id` was taken.
