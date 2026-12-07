@@ -1,0 +1,13 @@
+#stdlib::io;
+#store;
+
+// Temporary smoke test; replaced by the CLI in a later commit.
+fn main() {
+    $s = store::Store::empty();
+    s = store::put(s, "a", "1");
+    $snap = s;
+    s = store::put(s, "b", "2");
+    s = store::put(s, "a", "one");
+    io::writeln(store::size(s));
+    io::writeln(store::size(snap));
+}

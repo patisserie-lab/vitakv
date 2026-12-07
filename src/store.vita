@@ -1,0 +1,86 @@
+// Layer 1: the in-memory store.
+//
+// A Store is a plain value: two parallel arrays (keys[i] -> vals[i]).
+// Every operation takes a Store and returns a new one; callers keep their
+// old value untouched. That makes a snapshot a one-line binding
+// (`$snap = store;`) and relies on vita's copy-on-write to keep it cheap.
+
+@struct Store { keys: str[], vals: str[] }
+
+impl Store {
+    @fn empty() -> Store { .{ keys = [""; 0], vals = [""; 0] } }
+}
+
+// Number of entries.
+@fn size(s: Store) -> usize { s.keys.len() }
+
+// Index of `key`, or size(s) when it is absent.
+@fn index_of(s: Store, key: str) -> usize {
+    $i: usize = 0;
+    $found: usize = s.keys.len();
+    * k: s.keys {
+        ? k == key { found = i; }
+        i += 1;
+    }
+    found
+}
+
+@fn has(s: Store, key: str) -> bool { index_of(s, key) < s.keys.len() }
+
+@fn get(s: Store, key: str) -> Result<str, str> {
+    $at = index_of(s, key);
+    at < s.keys.len() ? {
+        Result::Ok(s.vals[at])
+    }! {
+        Result::Err("not found")
+    }
+}
+
+@fn put(s: Store, key: str, value: str) -> Store {
+    $at = index_of(s, key);
+    $n = s.keys.len();
+    at < n ? {
+        // Existing key: overwrite one slot. Other holders of the old
+        // value (snapshots) keep seeing the old arrays.
+        s.vals[at] = value;
+        s
+    }! {
+        $keys = [""; n + 1];
+        $vals = [""; n + 1];
+        $j: usize = 0;
+        * j < n {
+            keys[j] = s.keys[j];
+            vals[j] = s.vals[j];
+            j += 1;
+        }
+        keys[n] = key;
+        vals[n] = value;
+        Store { keys = keys, vals = vals }
+    }
+}
+
+// Returns the store without `key` (unchanged when the key is absent).
+@fn delete(s: Store, key: str) -> Store {
+    $at = index_of(s, key);
+    $n = s.keys.len();
+    at < n ? {
+        $keys = [""; n - 1];
+        $vals = [""; n - 1];
+        $j: usize = 0;
+        $w: usize = 0;
+        * j < n {
+            ? j != at {
+                keys[w] = s.keys[j];
+                vals[w] = s.vals[j];
+                w += 1;
+            }
+            j += 1;
+        }
+        Store { keys = keys, vals = vals }
+    }! {
+        s
+    }
+}
+
+@fn key_at(s: Store, i: usize) -> str { s.keys[i] }
+@fn value_at(s: Store, i: usize) -> str { s.vals[i] }
