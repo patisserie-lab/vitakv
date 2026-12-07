@@ -1,0 +1,8 @@
+SET k v
+LOAD /nonexistent_dir/x.db
+LOAD .
+LOAD /
+LOAD /dev/null
+LOAD
+GET k
+COUNT

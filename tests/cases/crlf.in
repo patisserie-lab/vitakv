@@ -1,0 +1,15 @@
+SET a 1
+GET a
+SET b two words  
+GET b
+
+COUNT
+SET c xGET c
+GET c
+BEGIN
+SET a 9
+ROLLBACK
+GET a
+KEYS
+QUIT
+SET never x

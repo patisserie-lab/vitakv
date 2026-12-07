@@ -43,6 +43,7 @@ here; each entry is a self-contained report so it can be fixed later.
 | VN-012 | wrong result | low | both | stdlib `HashMap` mutations leak through `$snap = map` (documented, but surprising) |
 | VN-013 | confusing error | low | build | Float literal defaults to f32, so `1.0e300` is "invalid f32 literal" |
 | VN-014 | confusing error | low | build | README never states the minimum Rust version; Rust 1.85 fails with 70 errors |
+| VN-015 | crash | medium | both | `file::write` on a bad path terminates the program (exit 1), with no way to catch it |
 
 ## Entries
 
@@ -309,6 +310,27 @@ here; each entry is a self-contained report so it can be fixed later.
 - Repro: with the distro `rustc 1.85.1`: `cargo build --offline -p vitac`
 - Expected: README lists the required Rust version.
 - Actual: `error[E0658]: `let` expressions in this position are unstable` (64x) and `` `if let` guards are experimental`` (6x), then `could not compile vita-codegen`. Rust 1.100.1 (stable, installed with rustup) builds fine in about 16 s. `Cargo.toml` has `edition = "2024"` but no `rust-version`.
+
+### VN-015: `file::write` on a bad path terminates the program (exit 1), with no way to catch it
+- Category: crash
+- Severity: medium
+- Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
+- Mode: both (vitac run, native -O0 and -O2 identical)
+- Found by: Macaron
+- Repro:
+  ```
+  #stdlib::file;
+  #stdlib::io;
+  fn main() {
+      io::writeln("before");
+      file::write("/nonexistent_dir/x.db", "data");
+      io::writeln("after");
+  }
+  ```
+  Also `file::write("", "x")` -> `vita: cannot replace '': No such file or directory`.
+- Expected: a fallible form (e.g. `file::write` returning `Result<(), str>`, or a `try_write`) so a program can report the error and keep running.
+- Actual: prints `before`, then `vita: cannot create a temporary file for '/nonexistent_dir/x.db': No such file or directory` on stderr and exits with status 1. Note the exit status is 1, not 70 like other runtime failures. `planets/file/src/lib.vita` has no Result-returning write, and `file::is_dir`/`exists` cannot check write permission, so there is no reliable workaround.
+- Workaround: partial only: check `file::is_dir(parent)` before writing. In vitakv this means `SAVE` to a bad path kills the server and loses all unsaved data (tests/known_bugs/save_badpath).
 
 ## Missing features that are not bugs (seen while building vitakv)
 
