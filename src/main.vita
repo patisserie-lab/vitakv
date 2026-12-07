@@ -1,20 +1,26 @@
+// vitakv: reads commands from stdin, one per line, and prints replies.
+//
+//   SET key value | GET key | DEL key | COUNT | KEYS
+//   SNAPSHOT | SGET id key | RESTORE id
+//   BEGIN | COMMIT | ROLLBACK | DEPTH
+//   SAVE path | LOAD path | QUIT
+
 #stdlib::io;
-#store;
-#persist;
+#cli;
+#db;
 
 fn main() {
-    $s = store::Store::empty();
-    s = store::put(s, "a", "1");
-    s = store::put(s, "b", "two\twords");
-    s = store::put(s, "e", "");
-    io::writeln(persist::encode(s));
-    persist::save("/tmp/vkv_t.db", s) => { Result::Ok(n) => io::writeln(n), Result::Err(e) => io::writeln(e), };
-    persist::load("/tmp/vkv_t.db") => {
-        Result::Ok(t) => {
-            io::writeln(store::size(t));
-            store::get(t, "b") => { Result::Ok(v) => io::writeln(v), Result::Err(e) => io::writeln(e), };
-        },
-        Result::Err(e) => io::writeln(e),
-    };
-    persist::load("/tmp/nope.db") => { Result::Ok(t) => io::writeln("??"), Result::Err(e) => io::writeln(e), };
+    $d = db::Db::new();
+    $running = true;
+    * running {
+        io::readln() => {
+            Result::Ok(line) => {
+                $step = cli::exec(d, line);
+                d = step.db;
+                ? step.show { io::writeln(step.out); }
+                ? step.quit { running = false; }
+            },
+            Result::Err(_) => { running = false; },
+        };
+    }
 }

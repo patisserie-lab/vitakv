@@ -1,0 +1,140 @@
+// Layer 4: the command interpreter.
+//
+// One line in, one Step out. A Step carries the (possibly new) db, the
+// text to print and whether to stop. No I/O happens here except SAVE/LOAD
+// (through the persist layer); main.vita owns stdin/stdout.
+
+#stdlib::string;
+#db;
+#persist;
+#store;
+
+@struct Step { db: db::Db, out: str, show: bool, quit: bool }
+
+fn say(d: db::Db, text: str) -> Step {
+    Step { db = d, out = text, show = true, quit = false }
+}
+
+fn silent(d: db::Db) -> Step {
+    Step { db = d, out = "", show = false, quit = false }
+}
+
+fn fail(d: db::Db, why: str) -> Step {
+    say(d, str::format("ERR {}", why))
+}
+
+fn parse_id(text: str) -> Result<usize, str> {
+    usize::parse(text) => {
+        Result::Ok(n) => Result::Ok(n),
+        Result::Err(_) => Result::Err("bad snapshot id"),
+    }
+}
+
+fn do_get(d: db::Db, key: str) -> Step {
+    db::get(d, key) => {
+        Result::Ok(v) => say(d, v),
+        Result::Err(_) => say(d, "(nil)"),
+    }
+}
+
+fn do_del(d: db::Db, key: str) -> Step {
+    db::delete(d, key) => {
+        Result::Ok(next) => say(next, "OK"),
+        Result::Err(e) => fail(d, e),
+    }
+}
+
+fn do_keys(d: db::Db) -> Step {
+    $s = db::current(d);
+    $out = "";
+    $i: usize = 0;
+    $n = store::size(s);
+    * i < n {
+        out = i == 0 ? { store::key_at(s, i) }! { str::format("{}\n{}", out, store::key_at(s, i)) };
+        i += 1;
+    }
+    n == 0 ? { say(d, "(empty)") }! { say(d, out) }
+}
+
+fn do_sget(d: db::Db, args: str) -> Step {
+    parse_id(args.before(" ")) => {
+        Result::Ok(id) => {
+            db::get_in(d, id, args.after(" ")) => {
+                Result::Ok(v) => say(d, v),
+                Result::Err(e) => e == "not found" ? { say(d, "(nil)") }! { fail(d, e) },
+            }
+        },
+        Result::Err(e) => fail(d, e),
+    }
+}
+
+fn do_restore(d: db::Db, args: str) -> Step {
+    parse_id(args) => {
+        Result::Ok(id) => {
+            db::restore(d, id) => {
+                Result::Ok(next) => say(next, "OK"),
+                Result::Err(e) => fail(d, e),
+            }
+        },
+        Result::Err(e) => fail(d, e),
+    }
+}
+
+fn do_load(d: db::Db, path: str) -> Step {
+    persist::load(path) => {
+        Result::Ok(s) => say(db::with_store(d, s), str::format("OK {}", store::size(s))),
+        Result::Err(e) => fail(d, e),
+    }
+}
+
+fn do_save(d: db::Db, path: str) -> Step {
+    persist::save(path, db::current(d)) => {
+        Result::Ok(n) => say(d, str::format("OK {}", n)),
+        Result::Err(e) => fail(d, e),
+    }
+}
+
+fn step_result(d: db::Db, r: Result<db::Db, str>) -> Step {
+    r => {
+        Result::Ok(next) => say(next, "OK"),
+        Result::Err(e) => fail(d, e),
+    }
+}
+
+// Run one command line against `d`.
+@fn exec(d: db::Db, raw: str) -> Step {
+    $line = raw.trim();
+    $verb = line.before(" ").upper();
+    $rest = line.after(" ");
+    line.byte_len() == 0 ? {
+        silent(d)
+    }! {
+        verb => {
+            "SET" => {
+                rest.byte_len() == 0 ? {
+                    fail(d, "usage: SET key value")
+                }! {
+                    say(db::put(d, rest.before(" "), rest.after(" ")), "OK")
+                }
+            },
+            "GET" => do_get(d, rest),
+            "DEL" => do_del(d, rest),
+            "COUNT" => say(d, str::format("{}", db::count(d))),
+            "KEYS" => do_keys(d),
+            "SNAPSHOT" => {
+                $t = db::snapshot(d);
+                say(t.db, str::format("SNAPSHOT {}", t.id))
+            },
+            "SGET" => do_sget(d, rest),
+            "RESTORE" => do_restore(d, rest),
+            "BEGIN" => say(db::begin(d), "OK"),
+            "COMMIT" => step_result(d, db::commit(d)),
+            "ROLLBACK" => step_result(d, db::rollback(d)),
+            "DEPTH" => say(d, str::format("{}", db::depth(d))),
+            "SAVE" => do_save(d, rest),
+            "LOAD" => do_load(d, rest),
+            "QUIT" => Step { db = d, out = "", show = false, quit = true },
+            _ => fail(d, "unknown command"),
+        }
+    }
+}
