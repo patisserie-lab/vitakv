@@ -45,8 +45,8 @@ here; each entry is a self-contained report so it can be fixed later.
 | VN-013 | confusing error | low | build | Float literal defaults to f32, so `1.0e300` is "invalid f32 literal" | [#12](https://github.com/phosphorus-lab/vita/issues/12) |
 | VN-014 | confusing error | low | build | README never states the minimum Rust version; Rust 1.85 fails with 70 errors | [#13](https://github.com/phosphorus-lab/vita/issues/13) |
 | VN-015 | crash | medium | both | `file::write` on a bad path terminates the program (exit 1), with no way to catch it | [#14](https://github.com/phosphorus-lab/vita/issues/14) |
-| VN-016 | wrong result | medium | both | `file::write` silently overwrites a read-only file | |
-| VN-017 | wrong result | low | both | files created by `file::write` get mode 0600, ignoring umask | |
+| VN-016 | wrong result | medium | both | `file::write` silently overwrites a read-only file | [#15](https://github.com/phosphorus-lab/vita/issues/15) |
+| VN-017 | wrong result | low | both | files created by `file::write` get mode 0600, ignoring umask | [#16](https://github.com/phosphorus-lab/vita/issues/16) |
 
 ## Entries
 
@@ -356,6 +356,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: both
 - Found by: Macaron
+- Issue: https://github.com/phosphorus-lab/vita/issues/15
 - Repro:
   ```
   echo hi > ro.txt && chmod 444 ro.txt
@@ -373,6 +374,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: both
 - Found by: Macaron
+- Issue: https://github.com/phosphorus-lab/vita/issues/16
 - Repro: with `umask 0022`, run `#stdlib::file; fn main() { file::write("new.txt", "x"); }` then `ls -l new.txt`.
 - Expected: `-rw-r--r--` (0666 minus umask), like other tools.
 - Actual: `-rw-------`. Probably the temp file's 0600 mode is kept after rename. A vitakv `SAVE` file cannot be read by another user or a service account.
