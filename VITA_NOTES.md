@@ -106,7 +106,7 @@ here; each entry is a self-contained report so it can be fixed later.
   }
   ```
 - Expected: `20` then `1000`, like native (native -O2 handles 100000).
-- Actual: with the `cargo build` (debug) `vitac`, `depth(build(30))` already fails: `vita: interpreter stack limit reached at 8:37`. With the `--release` `vitac`, 100 levels work and 1000 fail (`... at 8:31`). The limit depends on how vitac itself was built. README only says the limit "depends on the stack size and the work retained by each caller".
+- Actual: with the debug-built `vitac` (`cargo build`), depth 30 works and depth 60 fails: `vita: interpreter stack limit reached at 5:57`. With the `--release` `vitac`, 200 works and 400 fails. The limit depends on how vitac itself was built. README only says the limit "depends on the stack size and the work retained by each caller". vitakv hit it with ~30 snapshots (`find_snap` at db.vita line 107).
 - Workaround: loop instead of recursing (vitakv's `db.vita` does).
 
 ### VN-004: Deep recursion segfaults silently and loses buffered stdout
