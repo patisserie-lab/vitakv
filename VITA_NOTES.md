@@ -9,6 +9,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Exit status 70 = vita runtime failure, 2 = compile error.
 - Categories: crash | wrong result | confusing error | slow.
 - Entries are numbered VN-001, VN-002, ... Never renumber; add new ones at the end.
+- Upstream issues were filed on [phosphorus-lab/vita](https://github.com/phosphorus-lab/vita) against this commit on 2026-12-07 (Asia/Bangkok). Links are in the index and in each entry. VN-012 was not filed: it is documented behaviour.
 
 ## Template (copy for a new entry)
 
@@ -27,23 +28,23 @@ here; each entry is a self-contained report so it can be fixed later.
 
 ## Index
 
-| ID | Category | Sev | Mode | Title |
-| --- | --- | --- | --- | --- |
-| VN-001 | crash | medium | both | Assigning a different-length array to a `T[]` struct field fails at runtime |
-| VN-002 | confusing error | low | build | Multi-payload enum variant gives "expected ')'" |
-| VN-003 | crash | medium | vitac run | Interpreter stack limit hit after only a few dozen recursive calls |
-| VN-004 | crash | medium | native | Deep recursion segfaults silently and loses buffered stdout |
-| VN-005 | confusing error | low | both | Runtime failure location has no file name |
-| VN-006 | confusing error | low | build | Compile error in an imported module is labelled with the importing file |
-| VN-007 | confusing error | low | build | Unknown method on `Result` says "a method receiver must be a record" |
-| VN-008 | confusing error | low | build | Missing `#stdlib::string;` import reports "type `str` has no method" |
-| VN-009 | confusing error | low | build | `as` casts and `a..b` loop ranges give bare "expected ';'" / "expected '{'" |
-| VN-010 | slow | medium | vitac run | Default interpreter fuel runs out after ~100-300 commands; interpreter is far slower than native |
-| VN-011 | wrong result | low | native vs run | stdout/stderr interleaving differs between interpreter and native |
-| VN-012 | wrong result | low | both | stdlib `HashMap` mutations leak through `$snap = map` (documented, but surprising) |
-| VN-013 | confusing error | low | build | Float literal defaults to f32, so `1.0e300` is "invalid f32 literal" |
-| VN-014 | confusing error | low | build | README never states the minimum Rust version; Rust 1.85 fails with 70 errors |
-| VN-015 | crash | medium | both | `file::write` on a bad path terminates the program (exit 1), with no way to catch it |
+| ID | Category | Sev | Mode | Title | Issue |
+| --- | --- | --- | --- | --- | --- |
+| VN-001 | crash | medium | both | Assigning a different-length array to a `T[]` struct field fails at runtime | [#1](https://github.com/phosphorus-lab/vita/issues/1) |
+| VN-002 | confusing error | low | build | Multi-payload enum variant gives "expected ')'" | [#2](https://github.com/phosphorus-lab/vita/issues/2) |
+| VN-003 | crash | medium | vitac run | Interpreter stack limit hit after only a few dozen recursive calls | [#3](https://github.com/phosphorus-lab/vita/issues/3) |
+| VN-004 | crash | medium | native | Deep recursion segfaults silently and loses buffered stdout | [#4](https://github.com/phosphorus-lab/vita/issues/4) |
+| VN-005 | confusing error | low | both | Runtime failure location has no file name | [#5](https://github.com/phosphorus-lab/vita/issues/5) |
+| VN-006 | confusing error | low | build | Compile error in an imported module is labelled with the importing file | [#6](https://github.com/phosphorus-lab/vita/issues/6) |
+| VN-007 | confusing error | low | build | Unknown method on `Result` says "a method receiver must be a record" | [#7](https://github.com/phosphorus-lab/vita/issues/7) |
+| VN-008 | confusing error | low | build | Missing `#stdlib::string;` import reports "type `str` has no method" | [#8](https://github.com/phosphorus-lab/vita/issues/8) |
+| VN-009 | confusing error | low | build | `as` casts and `a..b` loop ranges give bare "expected ';'" / "expected '{'" | [#9](https://github.com/phosphorus-lab/vita/issues/9) |
+| VN-010 | slow | medium | vitac run | Default interpreter fuel runs out after ~100-300 commands; interpreter is far slower than native | [#10](https://github.com/phosphorus-lab/vita/issues/10) |
+| VN-011 | wrong result | low | native vs run | stdout/stderr interleaving differs between interpreter and native | [#11](https://github.com/phosphorus-lab/vita/issues/11) |
+| VN-012 | wrong result | low | both | stdlib `HashMap` mutations leak through `$snap = map` (documented, but surprising) | not filed (documented) |
+| VN-013 | confusing error | low | build | Float literal defaults to f32, so `1.0e300` is "invalid f32 literal" | [#12](https://github.com/phosphorus-lab/vita/issues/12) |
+| VN-014 | confusing error | low | build | README never states the minimum Rust version; Rust 1.85 fails with 70 errors | [#13](https://github.com/phosphorus-lab/vita/issues/13) |
+| VN-015 | crash | medium | both | `file::write` on a bad path terminates the program (exit 1), with no way to catch it | [#14](https://github.com/phosphorus-lab/vita/issues/14) |
 
 ## Entries
 
@@ -53,6 +54,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: both (interpreter, native -O0, native -O2 all fail the same way)
 - Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/1
 - Repro:
   ```vita
   #stdlib::io;
@@ -73,6 +75,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: build (`vitac run`, `vitac check` and native all report it)
 - Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/2
 - Repro:
   ```vita
   enum E { A, B(i32, i32) }
@@ -88,6 +91,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: vitac run (native is fine to 100000+ levels)
 - Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/3
 - Repro: `vitac run r.vita` with
   ```vita
   #stdlib::io;
@@ -116,6 +120,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: native (-O0 and -O2); the interpreter reports VN-003's diagnostic instead
 - Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/4
 - Repro: the VN-003 program with `main` changed to
   ```vita
   fn main() {
@@ -134,6 +139,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: both
 - Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/5
 - Repro: two files in one directory.
   `lib.vita`:
   ```vita
@@ -159,6 +165,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: build (`vitac check`, `run`, native)
 - Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/6
 - Repro: `lib2.vita`:
   ```vita
   @fn first(a: i32[]) -> i32 {
@@ -183,6 +190,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: build
 - Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/7
 - Repro:
   ```vita
   #stdlib::io;
@@ -201,6 +209,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: build
 - Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/8
 - Repro:
   ```vita
   #stdlib::io;
@@ -218,6 +227,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: build
 - Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/9
 - Repro (three separate programs):
   ```vita
   $n: usize = 5; $x = n as i64;     // 1
@@ -234,6 +244,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: vitac run
 - Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/10
 - Repro: from the repo root, with `vitac` on PATH:
   ```sh
   python3 -c "
@@ -250,6 +261,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: native vs vitac run
 - Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/11
 - Repro:
   ```vita
   #stdlib::io;
@@ -270,6 +282,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: both (all three modes agree)
 - Found by: Croissant
+- Issue: not filed — documented in the README: "Stack, queue, map and set updates are visible through aliases." Reconfirmed at this commit; docs are clear.
 - Repro:
   ```vita
   #stdlib::io;
@@ -292,6 +305,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: build
 - Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/12
 - Repro:
   ```vita
   #stdlib::io;
@@ -307,6 +321,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: build (compiling vitac)
 - Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/13
 - Repro: with the distro `rustc 1.85.1`: `cargo build --offline -p vitac`
 - Expected: README lists the required Rust version.
 - Actual: `error[E0658]: `let` expressions in this position are unstable` (64x) and `` `if let` guards are experimental`` (6x), then `could not compile vita-codegen`. Rust 1.100.1 (stable, installed with rustup) builds fine in about 16 s. `Cargo.toml` has `edition = "2024"` but no `rust-version`.
@@ -317,6 +332,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: both (vitac run, native -O0 and -O2 identical)
 - Found by: Macaron
+- Issue: https://github.com/phosphorus-lab/vita/issues/14
 - Repro:
   ```
   #stdlib::file;
