@@ -20,9 +20,9 @@ strange we hit in the language goes into [`VITA_NOTES.md`](VITA_NOTES.md).
 
 ## Requirements
 
-- Rust 1.88 or newer, to build `vitac` from
+- Rust 1.95 or newer, to build `vitac` from
   [phosphorus-lab/vita](https://github.com/phosphorus-lab/vita).
-  Rust 1.85 fails to build it (see VN-014 in [`VITA_NOTES.md`](VITA_NOTES.md)).
+  Vita now declares `rust-version = "1.95"` (see VN-014 in [`VITA_NOTES.md`](VITA_NOTES.md)).
 - `clang` and LLVM `opt`, for native builds.
 
 The exact Vita commit we build against is pinned in [`VITA_REF`](VITA_REF).
