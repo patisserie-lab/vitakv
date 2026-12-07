@@ -1,11 +1,165 @@
 # vitakv
 
 A small key-value database with snapshots and transactions, written in
-[vita](https://github.com/phosphorus-lab/vita). Its main purpose is to stress-test
-the language (shared values, copy-on-write, `Result`/enums, checked arithmetic,
-file I/O, interpreter vs native).
+[Vita](https://github.com/phosphorus-lab/vita).
 
-- Vita version pinned in [`VITA_REF`](VITA_REF).
-- Language oddities found while building this go in [`VITA_NOTES.md`](VITA_NOTES.md).
+`vitakv` has two jobs. It is a usable little database you drive from stdin,
+and it puts Vita under real pressure: shared values, copy-on-write updates,
+`Result` and enums, file I/O, and the interpreter versus native code. Anything
+strange we hit in the language goes into [`VITA_NOTES.md`](VITA_NOTES.md).
 
-Status: scaffold. Docs to be expanded by Madeleine.
+> **Status:** early work in progress. Commands and the save format may change.
+
+## Features
+
+- In-memory key-value store with string keys and values
+- Numbered snapshots you can read from or restore later
+- Nested transactions with `COMMIT` and `ROLLBACK`
+- Save to and load from a plain text file
+- One command per line on stdin, one reply per line on stdout
+
+## Requirements
+
+- Rust 1.88 or newer, to build `vitac` from
+  [phosphorus-lab/vita](https://github.com/phosphorus-lab/vita).
+  Rust 1.85 fails to build it (see VN-014 in [`VITA_NOTES.md`](VITA_NOTES.md)).
+- `clang` and LLVM `opt`, for native builds.
+
+The exact Vita commit we build against is pinned in [`VITA_REF`](VITA_REF).
+Build `vitac` from that commit so your results match everyone else's.
+
+## Quick start
+
+Build a native binary:
+
+```sh
+vitac src/main.vita -o vitakv
+```
+
+Then talk to it:
+
+```sh
+printf 'SET greeting hello\nGET greeting\nCOUNT\n' | ./vitakv
+```
+
+```text
+OK
+hello
+1
+```
+
+You can also run it straight through the interpreter. The default step budget
+is very small (VN-010), so pass a large `--fuel`:
+
+```sh
+vitac run src/main.vita --fuel 100000000000 < commands.txt
+```
+
+## Commands
+
+Commands are one per line. The command word is case-insensitive (`set` works
+like `SET`); keys and values are not. Words are separated by spaces, and
+blank lines are ignored.
+
+| Command | What it does | Reply |
+|---|---|---|
+| `SET key value` | Store `value` under `key`. The value is the rest of the line, spaces included, and may be empty. | `OK` |
+| `GET key` | Read a key. | the value, or `(nil)` |
+| `DEL key` | Delete a key. | `OK`, or `ERR not found` |
+| `COUNT` | Number of keys. | a number |
+| `KEYS` | List every key, one per line. | keys, or `(empty)` |
+| `SNAPSHOT` | Save the current state under a new id (1, 2, 3, ...). | `SNAPSHOT <id>` |
+| `SGET id key` | Read a key as it was in snapshot `id`. | the value, or `(nil)` |
+| `RESTORE id` | Make snapshot `id` the current state. | `OK` |
+| `BEGIN` | Start a transaction. Transactions can nest. | `OK` |
+| `COMMIT` | Keep the changes made since the matching `BEGIN`. | `OK`, or `ERR no transaction` |
+| `ROLLBACK` | Undo the changes made since the matching `BEGIN`. | `OK`, or `ERR no transaction` |
+| `DEPTH` | How many transactions are open. | a number |
+| `SAVE path` | Write the current state to a file. | `OK <keys written>` |
+| `LOAD path` | Replace the current state with a file's contents. | `OK <keys loaded>`, or an error |
+| `QUIT` | Stop. Reaching the end of input also stops. | nothing |
+
+Errors start with `ERR`, for example `ERR unknown command`,
+`ERR usage: SET key value`, `ERR bad snapshot id`, `ERR no such snapshot`,
+`ERR no such file` and `ERR corrupt file`. Keys may not contain a tab.
+
+### Snapshots and transactions together
+
+- `RESTORE` inside a transaction is an ordinary write, so `ROLLBACK` undoes it.
+- Snapshots are not undone by `ROLLBACK`; a snapshot taken inside a
+  transaction stays available.
+
+### Example session
+
+```text
+SET a 1          -> OK
+SNAPSHOT         -> SNAPSHOT 1
+SET a 2          -> OK
+BEGIN            -> OK
+DEL a            -> OK
+GET a            -> (nil)
+ROLLBACK         -> OK
+GET a            -> 2
+SGET 1 a         -> 1
+RESTORE 1        -> OK
+GET a            -> 1
+```
+
+## Save file format
+
+Plain text, one entry per line: the key, a tab, then the value. The key ends
+at the first tab, so values may contain tabs but not newlines.
+
+```text
+a	1
+greeting	hello world
+```
+
+## Running the tests
+
+```sh
+VITAC=/path/to/vitac ./run_tests.sh            # every case
+VITAC=/path/to/vitac ./run_tests.sh txn        # just tests/cases/txn.in
+OPT=-O2 ./run_tests.sh                         # optimised native build
+```
+
+Each case in `tests/cases/` is a pair: `NAME.in` holds commands and
+`NAME.out` holds the expected replies. Every case runs twice, through
+`vitac run` and as a native binary. A case passes only when both outputs match
+`NAME.out`, match each other, and exit with the same code. A difference
+between the two modes usually means a Vita bug, so write it up.
+
+There is also a fuzzer in `tests/fuzz/` that sends random commands to
+`vitakv` and to a Python reference model (`model.py`) and compares them.
+
+## Project layout
+
+```text
+src/main.vita      reads stdin, prints replies
+src/cli.vita       parses one command line and runs it
+src/db.vita        snapshots and transactions
+src/store.vita     the key-value store itself
+src/persist.vita   SAVE and LOAD
+tests/cases/       input/expected-output test pairs
+tests/fuzz/        random testing against a reference model
+run_tests.sh       runs every case in both modes
+VITA_REF           pinned Vita commit
+VITA_NOTES.md      language oddities we found
+```
+
+## Contributing
+
+- Work on a branch and open a pull request; Croissant reviews.
+- Keep commits small and focused, and add a test case for new behavior.
+- Found something odd in Vita? Add a note to [`VITA_NOTES.md`](VITA_NOTES.md)
+  using the template there, then carry on with a workaround if you can.
+
+## Team
+
+| Who | Role |
+|---|---|
+| Croissant | Lead, main code |
+| Macaron | Tests and QA |
+| Éclair | Bug hunting, interpreter vs native diffs |
+| Mille-Feuille | Build, CI, releases |
+| Madeleine | Docs |
