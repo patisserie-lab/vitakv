@@ -75,13 +75,21 @@ blank lines are ignored.
 | `COMMIT` | Keep the changes made since the matching `BEGIN`. | `OK`, or `ERR no transaction` |
 | `ROLLBACK` | Undo the changes made since the matching `BEGIN`. | `OK`, or `ERR no transaction` |
 | `DEPTH` | How many transactions are open. | a number |
-| `SAVE path` | Write the current state to a file. | `OK <keys written>` |
+| `SAVE path` | Write the current state to a file, replacing it if it exists. | `OK <keys written>`, or an error |
 | `LOAD path` | Replace the current state with a file's contents. | `OK <keys loaded>`, or an error |
 | `QUIT` | Stop. Reaching the end of input also stops. | nothing |
 
 Errors start with `ERR`, for example `ERR unknown command`,
 `ERR usage: SET key value`, `ERR bad snapshot id`, `ERR no such snapshot`,
-`ERR no such file` and `ERR corrupt file`. Keys may not contain a tab.
+`ERR no such file`, `ERR corrupt file`, `ERR usage: SAVE path` and
+`ERR cannot write file`. Keys may not contain a tab.
+
+`SAVE` answers `ERR cannot write file` and keeps your data when the path is
+empty, ends in `/`, is a folder, or sits in a folder that doesn't exist.
+
+> **Known issue:** `SAVE` into a folder you don't have permission to write to
+> still stops the whole program, because Vita's file writing can't report the
+> error back yet (VN-015 in [`VITA_NOTES.md`](VITA_NOTES.md)).
 
 ### Snapshots and transactions together
 
