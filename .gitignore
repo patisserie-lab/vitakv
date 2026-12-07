@@ -1,0 +1,4 @@
+# build outputs (native binaries)
+/bin/
+*.o
+*.ll
