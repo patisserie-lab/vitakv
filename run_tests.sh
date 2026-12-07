@@ -10,6 +10,7 @@ set -u
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 VITAC="${VITAC:-$(command -v vitac || echo /workspace/vita/target/debug/vitac)}"
 OPT="${OPT:-}"          # e.g. OPT=-O2 to build the native binary optimised
+FUEL="${FUEL:-100000000000}"  # interpreter step budget; the default is tiny (VN-010)
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -32,7 +33,7 @@ for name in "${names[@]}"; do
   in="$ROOT/tests/cases/$name.in"; want="$ROOT/tests/cases/$name.out"
   # Each mode runs in its own scratch dir so SAVE/LOAD files do not collide.
   mkdir -p "$WORK/run" "$WORK/nat"
-  ( cd "$WORK/run" && "$VITAC" run "$ROOT/src/main.vita" < "$in" > "$WORK/run.out" 2> "$WORK/run.err"; echo $? > "$WORK/run.rc" )
+  ( cd "$WORK/run" && "$VITAC" run "$ROOT/src/main.vita" --fuel "$FUEL" < "$in" > "$WORK/run.out" 2> "$WORK/run.err"; echo $? > "$WORK/run.rc" )
   ( cd "$WORK/nat" && "$NATIVE" < "$in" > "$WORK/nat.out" 2> "$WORK/nat.err"; echo $? > "$WORK/nat.rc" )
   rm -rf "$WORK/run" "$WORK/nat"
 
