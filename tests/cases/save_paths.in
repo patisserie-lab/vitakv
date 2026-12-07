@@ -1,0 +1,11 @@
+SET a 1
+SAVE ok.db
+SAVE ./ok2.db
+SAVE sub/x.db
+SAVE sub/
+SAVE /
+SET a 2
+LOAD ok.db
+GET a
+LOAD ok2.db
+GET a

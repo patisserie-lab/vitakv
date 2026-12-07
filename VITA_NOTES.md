@@ -330,7 +330,7 @@ here; each entry is a self-contained report so it can be fixed later.
   Also `file::write("", "x")` -> `vita: cannot replace '': No such file or directory`.
 - Expected: a fallible form (e.g. `file::write` returning `Result<(), str>`, or a `try_write`) so a program can report the error and keep running.
 - Actual: prints `before`, then `vita: cannot create a temporary file for '/nonexistent_dir/x.db': No such file or directory` on stderr and exits with status 1. Note the exit status is 1, not 70 like other runtime failures. `planets/file/src/lib.vita` has no Result-returning write, and `file::is_dir`/`exists` cannot check write permission, so there is no reliable workaround.
-- Workaround: partial only: check `file::is_dir(parent)` before writing. In vitakv this means `SAVE` to a bad path kills the server and loses all unsaved data (tests/known_bugs/save_badpath).
+- Workaround: partial only: check `file::is_dir(parent)` before writing. vitakv now does this in `persist::save` (empty path, trailing `/`, directory target, or missing parent give `ERR cannot write file`); a parent without write permission still kills the process. In vitakv this means `SAVE` to a bad path kills the server and loses all unsaved data (tests/known_bugs/save_badpath).
 
 ## Missing features that are not bugs (seen while building vitakv)
 
