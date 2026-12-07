@@ -48,12 +48,13 @@ hello
 1
 ```
 
-You can also run it straight through the interpreter. The default step budget
-is very small (VN-010), so pass a large `--fuel`:
+You can also run it straight through the interpreter:
 
 ```sh
-vitac run src/main.vita --fuel 100000000000 < commands.txt
+vitac run src/main.vita < commands.txt
 ```
+
+Pass `--fuel N` if you want to bound how many interpreter steps it may take.
 
 ## Commands
 
