@@ -45,6 +45,8 @@ here; each entry is a self-contained report so it can be fixed later.
 | VN-013 | confusing error | low | build | Float literal defaults to f32, so `1.0e300` is "invalid f32 literal" | [#12](https://github.com/phosphorus-lab/vita/issues/12) |
 | VN-014 | confusing error | low | build | README never states the minimum Rust version; Rust 1.85 fails with 70 errors | [#13](https://github.com/phosphorus-lab/vita/issues/13) |
 | VN-015 | crash | medium | both | `file::write` on a bad path terminates the program (exit 1), with no way to catch it | [#14](https://github.com/phosphorus-lab/vita/issues/14) |
+| VN-016 | wrong result | medium | both | `file::write` silently overwrites a read-only file | [#15](https://github.com/phosphorus-lab/vita/issues/15) |
+| VN-017 | wrong result | low | both | files created by `file::write` get mode 0600, ignoring umask | [#16](https://github.com/phosphorus-lab/vita/issues/16) |
 
 ## Entries
 
@@ -347,6 +349,35 @@ here; each entry is a self-contained report so it can be fixed later.
 - Expected: a fallible form (e.g. `file::write` returning `Result<(), str>`, or a `try_write`) so a program can report the error and keep running.
 - Actual: prints `before`, then `vita: cannot create a temporary file for '/nonexistent_dir/x.db': No such file or directory` on stderr and exits with status 1. Note the exit status is 1, not 70 like other runtime failures. `planets/file/src/lib.vita` has no Result-returning write, and `file::is_dir`/`exists` cannot check write permission, so there is no reliable workaround.
 - Workaround: partial only: check `file::is_dir(parent)` before writing. vitakv now does this in `persist::save` (empty path, trailing `/`, directory target, or missing parent give `ERR cannot write file`); a parent without write permission still kills the process. In vitakv this means `SAVE` to a bad path kills the server and loses all unsaved data (tests/known_bugs/save_badpath).
+
+### VN-016: `file::write` silently overwrites a read-only file
+- Category: wrong result
+- Severity: medium
+- Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
+- Mode: both
+- Found by: Macaron
+- Issue: https://github.com/phosphorus-lab/vita/issues/15
+- Repro:
+  ```
+  echo hi > ro.txt && chmod 444 ro.txt
+  # m.vita
+  #stdlib::file;
+  fn main() { file::write("ro.txt", "overwritten"); }
+  vitac run m.vita; cat ro.txt
+  ```
+- Expected: the write fails (like `open(O_WRONLY)` would) because the file is read-only.
+- Actual: exit 0 and `ro.txt` now holds `overwritten` (mode stays 444). `file::write` writes a temp file and renames it over the target, so only the directory's permissions matter. In vitakv, `SAVE rofile` answers `OK 1` and replaces a file the user marked read-only.
+
+### VN-017: files created by `file::write` get mode 0600, ignoring umask
+- Category: wrong result
+- Severity: low
+- Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
+- Mode: both
+- Found by: Macaron
+- Issue: https://github.com/phosphorus-lab/vita/issues/16
+- Repro: with `umask 0022`, run `#stdlib::file; fn main() { file::write("new.txt", "x"); }` then `ls -l new.txt`.
+- Expected: `-rw-r--r--` (0666 minus umask), like other tools.
+- Actual: `-rw-------`. Probably the temp file's 0600 mode is kept after rename. A vitakv `SAVE` file cannot be read by another user or a service account.
 
 ## Missing features that are not bugs (seen while building vitakv)
 
