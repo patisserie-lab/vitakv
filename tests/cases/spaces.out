@@ -1,0 +1,11 @@
+OK
+v  w
+ERR key may not contain a tab
+SNAPSHOT 1
+OK
+v  w
+v  w
+ERR bad snapshot id
+k
+OK
+(empty)

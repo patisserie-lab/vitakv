@@ -1,0 +1,11 @@
+SET   k   v  w  
+GET   k  
+SET t	x 1
+SNAPSHOT
+SET k z
+SGET  1   k
+SGET 01 k
+SGET -0 k
+KEYS
+DEL   k
+KEYS
