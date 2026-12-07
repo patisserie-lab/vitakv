@@ -20,9 +20,9 @@ strange we hit in the language goes into [`VITA_NOTES.md`](VITA_NOTES.md).
 
 ## Requirements
 
-- Rust 1.88 or newer, to build `vitac` from
+- Rust 1.95 or newer, to build `vitac` from
   [phosphorus-lab/vita](https://github.com/phosphorus-lab/vita).
-  Rust 1.85 fails to build it (see VN-014 in [`VITA_NOTES.md`](VITA_NOTES.md)).
+  Vita now declares `rust-version = "1.95"` (see VN-014 in [`VITA_NOTES.md`](VITA_NOTES.md)).
 - `clang` and LLVM `opt`, for native builds.
 
 The exact Vita commit we build against is pinned in [`VITA_REF`](VITA_REF).
@@ -48,12 +48,13 @@ hello
 1
 ```
 
-You can also run it straight through the interpreter. The default step budget
-is very small (VN-010), so pass a large `--fuel`:
+You can also run it straight through the interpreter:
 
 ```sh
-vitac run src/main.vita --fuel 100000000000 < commands.txt
+vitac run src/main.vita < commands.txt
 ```
+
+Pass `--fuel N` if you want to bound how many interpreter steps it may take.
 
 ## Commands
 
@@ -84,12 +85,10 @@ Errors start with `ERR`, for example `ERR unknown command`,
 `ERR no such file`, `ERR corrupt file`, `ERR usage: SAVE path` and
 `ERR cannot write file`. Keys may not contain a tab.
 
-`SAVE` answers `ERR cannot write file` and keeps your data when the path is
-empty, ends in `/`, is a folder, or sits in a folder that doesn't exist.
-
-> **Known issue:** `SAVE` into a folder you don't have permission to write to
-> still stops the whole program, because Vita's file writing can't report the
-> error back yet (VN-015 in [`VITA_NOTES.md`](VITA_NOTES.md)).
+`SAVE` answers `ERR cannot write file` and keeps your data when the write
+fails: the path is empty, ends in `/`, is a folder, sits in a missing folder,
+points at a read-only file, or the folder is not writable. This uses Vita's
+`file::try_write` (VN-015 and VN-016 in [`VITA_NOTES.md`](VITA_NOTES.md)).
 
 ### Snapshots and transactions together
 

@@ -35,7 +35,7 @@ jobs:
           path: vitac-bin
           key: vitac-${{ runner.os }}-${{ steps.ref.outputs.sha }}
 
-      # vitac needs Rust >= 1.88 (let chains; 1.85 fails, see VN-014).
+      # vitac needs Rust >= 1.95 (vita rust-version; 1.85 fails, see VN-014).
       - name: Set up Rust and Clang/LLVM 18
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
