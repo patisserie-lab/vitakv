@@ -366,8 +366,8 @@ here; each entry is a self-contained report so it can be fixed later.
   Also `file::write("", "x")` -> `vita: cannot replace '': No such file or directory`.
 - Expected: a fallible form (e.g. `file::write` returning `Result<(), str>`, or a `try_write`) so a program can report the error and keep running.
 - Actual (on b3689b5): prints `before`, then `vita: cannot create a temporary file for '/nonexistent_dir/x.db': No such file or directory` on stderr and exits with status 1. Note the exit status is 1, not 70 like other runtime failures. `planets/file/src/lib.vita` has no Result-returning write, and `file::is_dir`/`exists` cannot check write permission, so there is no reliable workaround.
-- Status: fixed in 751d908. `file::try_write(path, data)` returns `Result<bool, str>` and keeps running: a missing parent yields `Err("cannot write '...' (errno 2)")`, an empty path `Err("empty path")`, and a directory without write permission `Err("cannot write '...' (errno 13)")`. `file::write` still terminates the program (exit 1) on those paths; that is now documented. vitakv should use `try_write` in `persist::save`.
-- Workaround: use `file::try_write`. Path pre-checks in `persist::save` are no longer required once that switch is made (they could not catch a parent without write permission anyway).
+- Status: fixed in 751d908. `file::try_write(path, data)` returns `Result<bool, str>` and keeps running: a missing parent yields `Err("cannot write '...' (errno 2)")`, an empty path `Err("empty path")`, and a directory without write permission `Err("cannot write '...' (errno 13)")`. `file::write` still terminates the program (exit 1) on those paths; that is now documented.
+- Workaround: use `file::try_write`. vitakv's `persist::save` does this and maps any error to `ERR cannot write file`, so an unwritable folder or a read-only file no longer kills the process.
 
 ### VN-016: `file::write` silently overwrites a read-only file
 - Category: wrong result

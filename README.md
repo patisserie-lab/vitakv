@@ -84,12 +84,10 @@ Errors start with `ERR`, for example `ERR unknown command`,
 `ERR no such file`, `ERR corrupt file`, `ERR usage: SAVE path` and
 `ERR cannot write file`. Keys may not contain a tab.
 
-`SAVE` answers `ERR cannot write file` and keeps your data when the path is
-empty, ends in `/`, is a folder, or sits in a folder that doesn't exist.
-
-> **Known issue:** `SAVE` into a folder you don't have permission to write to
-> still stops the whole program, because Vita's file writing can't report the
-> error back yet (VN-015 in [`VITA_NOTES.md`](VITA_NOTES.md)).
+`SAVE` answers `ERR cannot write file` and keeps your data when the write
+fails: the path is empty, ends in `/`, is a folder, sits in a missing folder,
+points at a read-only file, or the folder is not writable. This uses Vita's
+`file::try_write` (VN-015 and VN-016 in [`VITA_NOTES.md`](VITA_NOTES.md)).
 
 ### Snapshots and transactions together
 
