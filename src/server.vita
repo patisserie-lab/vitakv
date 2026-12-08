@@ -201,7 +201,7 @@ fn main() {
     $wal = wal::Wal::off();
     $store = store::Store::empty();
     ? o.data.byte_len() > 0 {
-        $op = wal::open(o.data);
+        $op = wal::open(o.data, false);
         wal = op.wal;
         store = op.store;
     }
