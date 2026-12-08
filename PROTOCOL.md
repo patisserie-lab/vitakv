@@ -111,6 +111,21 @@ A string that is a canonical decimal 64-bit signed integer (`-12`, `0`,
 | `INCRBY key n` | `=N` | same as `INCR`, and `ERR not an integer` for a bad `n` |
 | `DECRBY key n` | `=N` | same as `INCRBY` |
 
+### Lists
+
+A list is a sequence of elements. Indexes start at 0; a negative index
+counts from the end (`-1` is the last element). Out-of-range indexes are
+clamped, so they never give an error.
+
+| Command | Reply | Errors |
+|---|---|---|
+| `LPUSH key value [value ...]` | `=N`, the new length. Each value is added at the head in turn, so `LPUSH k a b` gives `b`, `a`. | `ERR wrong type` |
+| `RPUSH key value [value ...]` | `=N`. Values are added at the tail in order. | `ERR wrong type` |
+| `LPOP key` | `=value` (removed from the head) or `NIL` when the list is missing | `ERR wrong type` |
+| `RPOP key` | `=value` (removed from the tail) or `NIL` | `ERR wrong type` |
+| `LLEN key` | `=N` (`=0` when missing) | `ERR wrong type` |
+| `LRANGE key start stop` | `*N` then the elements `start..stop`, both inclusive (`*0` when missing or empty) | `ERR wrong type`, `ERR not an integer` |
+
 ### Snapshots
 
 Snapshot ids are server-wide: a snapshot taken by one client can be read or
