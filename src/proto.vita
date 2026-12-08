@@ -6,20 +6,22 @@
 // db::Db (its own transaction frames); the committed store and the
 // server-wide snapshots live in a Shared value that every connection sees.
 //
-// A transaction keeps a private view (the store as of the outermost BEGIN
-// plus its own writes, so reads inside see its own writes) and a write-set:
-// the ordered operations it made (`ops`, one ops.vita line each; RESTORE
-// and LOAD become CLEAR plus PUTs). `marks` holds the write-set length at each
-// open BEGIN, so a nested ROLLBACK just truncates to its mark. The outermost
-// COMMIT applies the write-set onto the *current* committed store, not onto
-// the BEGIN-time copy, and logs it to the WAL as one record before replying
-// OK. So commits of other connections are never lost; if two transactions
-// write the same key, the last one to commit wins (INCR and other
-// read-modify-write operations are re-run, so both count). If an operation
-// fails at COMMIT (e.g. the key now holds another type) nothing is applied
-// and the transaction stays open. There is no conflict detection and reads
-// inside a transaction do not see other connections' later commits; M4
-// adds snapshot isolation and `ERR conflict`.
+// Transactions have snapshot isolation (M4). At the outermost BEGIN a
+// connection takes the committed store (its snapshot) and the commit
+// counter. Inside, reads see the snapshot plus the transaction's own
+// writes; other clients' later commits stay invisible. Writes go to a
+// private view and to a write-set: the ordered operations it made (`ops`,
+// one ops.vita line each; RESTORE and LOAD become CLEAR plus PUTs).
+// `marks` holds the write-set length at each open BEGIN, so a nested
+// ROLLBACK just truncates to its mark.
+//
+// The outermost COMMIT checks for write-write conflicts: if any key in the
+// write-set (any key at all, for CLEAR) was changed by a commit after the
+// BEGIN, it replies `ERR conflict` and aborts the whole transaction (first
+// committer wins). Otherwise it re-runs the write-set on the current
+// committed store, which equals applying it to the snapshot because none
+// of those keys changed, and logs the result as one WAL record before OK.
+// Reads are not tracked, so write skew is possible (PROTOCOL.md).
 //
 // Expiry (M3): keys carry an absolute expiry time. Every request first
 // purges expired keys (lazy expiry) and the server calls sweep() about once
@@ -35,32 +37,102 @@
 #store;
 #wal;
 
+// Snapshot isolation (M4): `seq` counts commits. `mod_keys[i]` was last
+// changed by commit `mod_seqs[i]`; `all_seq` is the last commit that
+// replaced the whole store (RESTORE/LOAD/a write-set with CLEAR). Entries
+// older than every open transaction are pruned (prune()).
 @struct Shared {
     committed: store::Store,
     snaps: db::Snaps,
     next_id: usize,
     wal: wal::Wal,
     data_dir: str,
+    seq: i64,
+    mod_keys: str[],
+    mod_seqs: i64[],
+    all_seq: i64,
 }
 
-@struct Conn { db: db::Db, ops: str, marks: usize[] }
+// `begin_seq` and `base` (the committed store) are taken at the outermost
+// BEGIN.
+@struct Conn { db: db::Db, ops: str, marks: usize[], begin_seq: i64, base: store::Store }
 
 @struct Out { conn: Conn, shared: Shared, reply: str, close: bool }
 
 impl Shared {
     @fn new(committed: store::Store, wal: wal::Wal, data_dir: str) -> Shared {
-        .{ committed = committed, snaps = db::Snaps::NoSnap, next_id = 1, wal = wal, data_dir = data_dir }
+        .{ committed = committed, snaps = db::Snaps::NoSnap, next_id = 1, wal = wal, data_dir = data_dir,
+           seq = 0i64, mod_keys = [""; 0], mod_seqs = [0i64; 0], all_seq = 0i64 }
     }
 }
 
 impl Conn {
     // A new connection starts outside any transaction with the committed store.
     @fn new(sh: Shared) -> Conn {
-        .{ db = db::with_store(db::Db::new(), sh.committed), ops = "", marks = [0; 0] }
+        .{ db = db::with_store(db::Db::new(), sh.committed), ops = "", marks = [0; 0], begin_seq = 0i64, base = sh.committed }
     }
     // A placeholder with an empty store (not tied to a Shared).
-    @fn blank() -> Conn { .{ db = db::Db::new(), ops = "", marks = [0; 0] } }
+    @fn blank() -> Conn {
+        .{ db = db::Db::new(), ops = "", marks = [0; 0], begin_seq = 0i64, base = store::Store::empty() }
+    }
 }
+
+// True while the connection has an open transaction (for prune()).
+@fn in_txn(c: Conn) -> bool { db::depth(c.db) > 0 }
+@fn begin_of(c: Conn) -> i64 { c.begin_seq }
+
+// ---- modification tracking (snapshot isolation) ----------------------
+
+fn last_mod(sh: Shared, key: str) -> i64 {
+    * i: 0usize..sh.mod_keys.len() { ? sh.mod_keys[i] == key { return sh.mod_seqs[i]; } }
+    0i64
+}
+
+// A new commit changed `keys` (one per line); "\n" alone = the whole store.
+fn note_commit(sh: Shared, keys: str) -> Shared {
+    sh.seq = sh.seq + 1i64;
+    ? keys == "\n" { sh.all_seq = sh.seq; return sh; }
+    * k: keys.split("\n") {
+        ? k.byte_len() > 0 {
+            $found = false;
+            * i: 0usize..sh.mod_keys.len() {
+                ? sh.mod_keys[i] == k { sh.mod_seqs[i] = sh.seq; found = true; }
+            }
+            ? !found {
+                $n = sh.mod_keys.len();
+                $nk = [""; n + 1];
+                $ns = [0i64; n + 1];
+                * i: 0usize..n { nk[i] = sh.mod_keys[i]; ns[i] = sh.mod_seqs[i]; }
+                nk[n] = k;
+                ns[n] = sh.seq;
+                sh.mod_keys = nk;
+                sh.mod_seqs = ns;
+            }
+        }
+    }
+    sh
+}
+
+// Drops modification entries no open transaction can conflict with: those
+// at or before the oldest open transaction's BEGIN (`any` false: none open).
+@fn prune(sh: Shared, oldest: i64, any: bool) -> Shared {
+    $n = sh.mod_keys.len();
+    ? n == 0 { return sh; }
+    $keep: usize = 0;
+    * i: 0usize..n { ? any && sh.mod_seqs[i] > oldest { keep += 1; } }
+    ? keep == n { return sh; }
+    $nk = [""; keep];
+    $ns = [0i64; keep];
+    $w: usize = 0;
+    * i: 0usize..n {
+        ? any && sh.mod_seqs[i] > oldest { nk[w] = sh.mod_keys[i]; ns[w] = sh.mod_seqs[i]; w += 1; }
+    }
+    sh.mod_keys = nk;
+    sh.mod_seqs = ns;
+    sh
+}
+
+@fn mod_count(sh: Shared) -> usize { sh.mod_keys.len() }
 
 // The connection's view: inside a transaction, the store as of (and changed
 // since) its outermost BEGIN; otherwise the committed store.
@@ -138,12 +210,13 @@ fn log_change(sh: Shared, payload: str) -> Logged {
 }
 
 // A write outside a transaction: publish `next` as committed and log it.
-fn publish(c: Conn, sh: Shared, next: store::Store, payload: str, ok_reply: str) -> Out {
+// `changed` is the key it changed ("\n" for the whole store).
+fn publish(c: Conn, sh: Shared, next: store::Store, payload: str, ok_reply: str, changed: str) -> Out {
     $before = sh.committed;
     sh.committed = next;
     $l = log_change(sh, payload);
     sh = l.shared;
-    l.ok ? { out(c, sh, ok_reply) }! {
+    l.ok ? { out(c, note_commit(sh, changed), ok_reply) }! {
         sh.committed = before;
         out(c, sh, err("cannot write log"))
     }
@@ -163,7 +236,7 @@ fn write(c: Conn, sh: Shared, op: str) -> Out {
         c = record(c, op);
         out(c, sh, r.reply)
     }! {
-        publish(c, sh, r.s, wal::key_payload(r.s, ops::key_of(op)), r.reply)
+        publish(c, sh, r.s, wal::key_payload(r.s, ops::key_of(op)), r.reply, ops::key_of(op))
     }
 }
 
@@ -424,13 +497,13 @@ fn parse_id(text: str) -> Result<usize, str> {
     }
 }
 
-// Server-wide snapshots.
-// Refused inside a transaction: a snapshot is server-wide and must never
-// expose uncommitted writes (they could be rolled back).
+// Server-wide snapshots. A snapshot only ever holds committed data: outside
+// a transaction the committed store, inside one the committed store the
+// transaction reads from (as of its BEGIN), never its own writes.
 fn do_snapshot(c: Conn, sh: Shared) -> Out {
-    ? db::depth(c.db) > 0 { return out(c, sh, err("snapshot in transaction")); }
     $id = sh.next_id;
-    sh.snaps = db::Snaps::Snap(db::SnapEntry { id = id, state = sh.committed, rest = sh.snaps });
+    $st = db::depth(c.db) > 0 ? { store::purge(c.base, now_ms()) }! { sh.committed };
+    sh.snaps = db::Snaps::Snap(db::SnapEntry { id = id, state = st, rest = sh.snaps });
     sh.next_id = id + 1;
     out(c, sh, value(str::format("{}", id)))
 }
@@ -477,7 +550,7 @@ fn do_restore(c: Conn, sh: Shared, f: str[]) -> Out {
                 c.ops = str::format("{}{}", c.ops, replace_ops(st));
                 out(c, sh, "OK\n")
             }! {
-                publish(c, sh, st, "STATE", "OK\n")
+                publish(c, sh, st, "STATE", "OK\n", "\n")
             } },
             Result::Err(e) => out(c, sh, err(e)),
         },
@@ -487,6 +560,10 @@ fn do_restore(c: Conn, sh: Shared, f: str[]) -> Out {
 
 fn do_begin(c: Conn, sh: Shared) -> Out {
     c = sync_view(c, sh);
+    ? db::depth(c.db) == 0 {
+        c.begin_seq = sh.seq;
+        c.base = sh.committed;
+    }
     c.db = db::begin(c.db);
     c.marks = push_mark(c.marks, c.ops.byte_len());
     out(c, sh, "OK\n")
@@ -502,45 +579,88 @@ fn close_frame(c: Conn) -> Conn {
     c
 }
 
+// The keys a write-set writes (one per line, first-write order, no
+// repeats), and whether it contains CLEAR.
+@struct Touched { keys: str, clear: bool }
+
+fn touched(opset: str) -> Touched {
+    $keys = "";
+    $seen = "\n";
+    $clear = false;
+    * op: opset.split("\n") {
+        ? op == "CLEAR" { clear = true; }
+        $k = ops::key_of(op);
+        $tag = str::format("\n{}\n", k);
+        ? op.byte_len() > 0 && k.byte_len() > 0 && !seen.contains(tag) {
+            seen = str::format("{}{}\n", seen, k);
+            keys = str::format("{}{}\n", keys, k);
+        }
+    }
+    Touched { keys = keys, clear = clear }
+}
+
+// Write-write conflict: a key this transaction writes (any key, if it
+// replaces the whole store) was changed by a commit after its BEGIN.
+fn conflicts(sh: Shared, c: Conn, t: Touched) -> bool {
+    ? sh.all_seq > c.begin_seq { return true; }
+    ? t.clear {
+        $any = false;
+        * q: sh.mod_seqs { ? q > c.begin_seq { any = true; } }
+        return any;
+    }
+    $hit = false;
+    * k: t.keys.split("\n") { ? k.byte_len() > 0 && last_mod(sh, k) > c.begin_seq { hit = true; } }
+    hit
+}
+
 // Re-runs the write-set on `base`. Returns the new store and the WAL
 // payload (the final entry of every key it wrote, or the whole state when it
 // contains CLEAR), or the first operation's error.
 @struct Applied { s: store::Store, payload: str, err: str }
 
-fn apply_writeset(base: store::Store, opset: str, now: i64) -> Applied {
+fn apply_writeset(base: store::Store, opset: str, t: Touched, now: i64) -> Applied {
     $cur = base;
-    $keys = "";
-    $clear = false;
     * op: opset.split("\n") {
         ? op.byte_len() > 0 {
             $r = ops::run(cur, op, now);
             ? r.err.byte_len() > 0 { return Applied { s = base, payload = "", err = r.err }; }
             cur = r.s;
-            $k = ops::key_of(op);
-            ? op == "CLEAR" { clear = true; }
-            ? k.byte_len() > 0 { keys = str::format("{}{}\n", keys, k); }
         }
     }
-    ? clear { return Applied { s = cur, payload = "STATE", err = "" }; }
+    ? t.clear { return Applied { s = cur, payload = "STATE", err = "" }; }
     $p = "";
-    $seen = "\n";
-    * k: keys.split("\n") {
-        $tag = str::format("\n{}\n", k);
-        ? k.byte_len() > 0 && !seen.contains(tag) {
-            seen = str::format("{}{}\n", seen, k);
-            p = str::format("{}{}\n", p, wal::key_payload(cur, k));
-        }
+    * k: t.keys.split("\n") {
+        ? k.byte_len() > 0 { p = str::format("{}{}\n", p, wal::key_payload(cur, k)); }
     }
     Applied { s = cur, payload = wal::txn_payload(p), err = "" }
+}
+
+// Ends every open transaction of the connection, discarding its writes.
+fn abort(c: Conn) -> Conn {
+    * db::depth(c.db) > 0 {
+        db::rollback(c.db) => {
+            Result::Ok(next) => { c.db = next; },
+            Result::Err(_) => {},
+        };
+    }
+    c.marks = [0; 0];
+    c.ops = "";
+    c
 }
 
 fn do_commit(c: Conn, sh: Shared) -> Out {
     $d = db::depth(c.db);
     ? d == 0 { return out(c, sh, err("no transaction")); }
     ? d > 1 { return out(close_frame(c), sh, "OK\n"); }
-    // Outermost: re-run the write-set on the current committed store.
+    // Outermost.
     ? c.ops.byte_len() == 0 { return out(close_frame(c), sh, "OK\n"); }
-    $a = apply_writeset(sh.committed, c.ops, now_ms());
+    $t = touched(c.ops);
+    // Snapshot isolation: first committer wins; this transaction is aborted.
+    ? conflicts(sh, c, t) { return out(sync_view(abort(c), sh), sh, err("conflict")); }
+    // No key it writes changed since BEGIN, so re-running the write-set on
+    // the current store gives the same result as on its snapshot (apart
+    // from keys that expired meanwhile, which are absent in both).
+    $a = apply_writeset(sh.committed, c.ops, t, now_ms());
     // Nothing is applied on an error; the transaction stays open so the
     // client can ROLLBACK (or retry the COMMIT).
     ? a.err.byte_len() > 0 { return out(c, sh, err(a.err)); }
@@ -549,6 +669,7 @@ fn do_commit(c: Conn, sh: Shared) -> Out {
     $l = log_change(sh, a.payload);
     sh = l.shared;
     l.ok ? {
+        sh = note_commit(sh, t.clear ? { "\n" }! { t.keys });
         c = close_frame(c);
         c.ops = "";
         out(c, sh, "OK\n")
@@ -571,17 +692,7 @@ fn do_rollback(c: Conn, sh: Shared) -> Out {
 }
 
 // Roll back every open transaction (client disconnected).
-@fn disconnect(c: Conn) -> Conn {
-    * db::depth(c.db) > 0 {
-        db::rollback(c.db) => {
-            Result::Ok(next) => { c.db = next; },
-            Result::Err(_) => {},
-        };
-    }
-    c.marks = [0; 0];
-    c.ops = "";
-    c
-}
+@fn disconnect(c: Conn) -> Conn { abort(c) }
 
 fn do_save(c: Conn, sh: Shared, line: str) -> Out {
     $path = line.after("\t");
@@ -601,7 +712,7 @@ fn do_load(c: Conn, sh: Shared, line: str) -> Out {
             c.ops = str::format("{}{}", c.ops, replace_ops(s));
             out(c, sh, value(str::format("{}", store::size(s))))
         }! {
-            publish(c, sh, s, "STATE", value(str::format("{}", store::size(s))))
+            publish(c, sh, s, "STATE", value(str::format("{}", store::size(s))), "\n")
         } },
         Result::Err(e) => out(c, sh, err(e)),
     }

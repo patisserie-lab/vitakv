@@ -248,6 +248,19 @@ fn main() {
             sh = proto::sweep(sh);
             last_sweep = t;
         }
+        // Snapshot isolation bookkeeping: forget changes that no open
+        // transaction can conflict with.
+        ? proto::mod_count(sh) > 0 {
+            $any = false;
+            $oldest: i64 = 0i64;
+            * c: clients {
+                ? !c.dead && proto::in_txn(c.conn) {
+                    ? !any || proto::begin_of(c.conn) < oldest { oldest = proto::begin_of(c.conn); }
+                    any = true;
+                }
+            }
+            sh = proto::prune(sh, oldest, any);
+        }
         $n = clients.len();
         $socks: i64[] = [0; n + 1];
         $ints: i64[] = [1; n + 1];

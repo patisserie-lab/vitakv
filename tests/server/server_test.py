@@ -191,18 +191,21 @@ def main():
     check("A/B: b survives", a.cmd("GET\tb"), "=2\n")
     check("A/B: b sees a", b.cmd("GET\ta"), "=1\n")
 
-    # Same key: the last committer wins.
+    # Same key: the first committer wins; the other gets ERR conflict and
+    # its transaction is aborted (snapshot isolation, M4).
     a.cmd("BEGIN"); b.cmd("BEGIN")
     a.cmd("SET\tk\tfromA"); b.cmd("SET\tk\tfromB")
     check("same key: A sees own write", a.cmd("GET\tk"), "=fromA\n")
     check("same key: B sees own write", b.cmd("GET\tk"), "=fromB\n")
     check("same key: A commit", a.cmd("COMMIT"), "OK\n")
-    check("same key: B commit", b.cmd("COMMIT"), "OK\n")
-    check("same key: last committer wins", a.cmd("GET\tk"), "=fromB\n")
+    check("same key: B conflicts", b.cmd("COMMIT"), "ERR conflict\n")
+    check("same key: B aborted", b.cmd("DEPTH"), "=0\n")
+    check("same key: first committer wins", b.cmd("GET\tk"), "=fromA\n")
     a.cmd("BEGIN"); b.cmd("BEGIN")
     a.cmd("SET\tk2\t1"); b.cmd("SET\tk2\t2")
-    b.cmd("COMMIT"); a.cmd("COMMIT")
-    check("same key, other order: A wins", b.cmd("GET\tk2"), "=1\n")
+    b.cmd("COMMIT")
+    check("same key, other order: A conflicts", a.cmd("COMMIT"), "ERR conflict\n")
+    check("same key, other order: B wins", b.cmd("GET\tk2"), "=2\n")
 
     # A transaction's DEL applies onto what is committed now.
     a.cmd("BEGIN"); a.cmd("DEL\ta")
@@ -245,15 +248,19 @@ def main():
     check("restore in txn: applied", b.cmd("GET\tafter"), "NIL\n")
     check("restore in txn: kept own write", b.cmd("GET\tin_txn"), "=1\n")
 
-    # SNAPSHOT inside a transaction is refused and changes nothing.
+    # SNAPSHOT inside a transaction captures the committed state the
+    # transaction reads from (as of its BEGIN), never its own writes.
+    b.cmd("SET\tsnap_old\tbefore")
     a.cmd("BEGIN"); a.cmd("SET\tsnap_priv\tx")
-    check("snapshot in txn: refused", a.cmd("SNAPSHOT"), "ERR snapshot in transaction\n")
+    b.cmd("SET\tsnap_old\tafter")
+    check("snapshot in txn: allowed", a.cmd("SNAPSHOT"), "=2\n")
     check("snapshot in txn: still in txn", a.cmd("DEPTH"), "=1\n")
-    check("snapshot in txn: write kept", a.cmd("GET\tsnap_priv"), "=x\n")
-    a.cmd("ROLLBACK")
-    check("snapshot in txn: no id used", b.cmd("SNAPSHOT"), "=2\n")
     check("snapshot in txn: no private data", b.cmd("SGET\t2\tsnap_priv"), "NIL\n")
-    check("snapshot in txn: id 3 absent", b.cmd("SGET\t3\tsnap_priv"), "ERR no such snapshot\n")
+    check("snapshot in txn: BEGIN-time value", b.cmd("SGET\t2\tsnap_old"), "=before\n")
+    a.cmd("ROLLBACK")
+    check("snapshot in txn: still nothing after rollback", b.cmd("SGET\t2\tsnap_priv"), "NIL\n")
+    check("snapshot outside txn: next id", b.cmd("SNAPSHOT"), "=3\n")
+    check("snapshot outside txn: current value", b.cmd("SGET\t3\tsnap_old"), "=after\n")
 
     # kill -9 right after COMMIT OK: the whole transaction is recovered.
     a.cmd("BEGIN"); b.cmd("BEGIN")
