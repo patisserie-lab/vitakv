@@ -15,6 +15,7 @@ OK'd write was lost; a state matching no prefix means a half-applied or
 invented write. Writes inside an open transaction are never durable, so the
 committed state only changes at depth 0.
 
+  Usually run via tests/crash/run_crash.sh (env: VITAC MODE OPT ITERATIONS SEED).
   kill9.py --bin ./vitakv [--rounds 200] [--seed 1] [--ops 300]
   kill9.py --vitac vitac --src src/main.vita   # interpreter mode (vitac run)
 
@@ -142,6 +143,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--max-delay", type=float, default=0.05)
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--artifacts", help="on failure, copy the work dir + SEED + commit here")
     args = ap.parse_args()
     if not args.bin and not (args.vitac and args.src):
         ap.error("need --bin, or --vitac and --src")
@@ -153,12 +155,24 @@ def main():
         known2, acked, finished = one_round(args, r, data, work, known, rnd)
         if known2 is None:
             print(f"seed={args.seed} failed at round {rnd}; work dir kept: {work}")
+            if args.artifacts:
+                dst = os.path.join(args.artifacts, f"kill9-seed{args.seed}-round{rnd}")
+                shutil.copytree(work, dst, dirs_exist_ok=True)
+                root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                commit = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+                open(os.path.join(dst, "REPRO.txt"), "w").write(
+                    f"SEED={args.seed}\nround={rnd}\nvitakv commit={commit}\nargv={' '.join(sys.argv)}\n")
+                print(f"artifacts: {dst}")
             sys.exit(1)
         known, kills = known2, kills + 1
         mid += not finished
         total_acked += acked
     print(f"ok: {args.rounds} rounds, {mid} killed mid-burst, {total_acked} acked writes checked, "
           f"{len(known)} keys at end, {len([f for f in os.listdir(data) if f.startswith('wal-')])} wal segments")
+    if total_acked == 0 or mid == 0:
+        print(f"FAIL: nothing was tested (acked={total_acked}, killed mid-burst={mid}); "
+              f"adjust --max-delay/--ops. seed={args.seed}")
+        sys.exit(1)
     if not args.keep: shutil.rmtree(work)
 
 
