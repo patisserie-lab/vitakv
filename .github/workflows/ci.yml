@@ -11,7 +11,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Only PR runs get superseded; every push to main must finish so a break is caught.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   vitac:
