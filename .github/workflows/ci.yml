@@ -98,3 +98,52 @@ jobs:
         run: |
           chmod +x vitac-bin/vitac
           VITAC="$PWD/vitac-bin/vitac" ./run_tests.sh
+
+  kill9:
+    name: kill -9 recovery (${{ matrix.name }})
+    needs: vitac
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: native -O2, mode: native, opt: -O2, rounds: 100 }
+          - { name: native -O0, mode: native, opt: -O0, rounds: 50 }
+          - { name: interpreter, mode: run, opt: '', rounds: 10 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Clang/LLVM 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18 lld-18 libclang-rt-18-dev
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: vitac
+          path: vitac-bin
+
+      - name: Run kill -9 harness
+        env:
+          MODE: ${{ matrix.mode }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          chmod +x vitac-bin/vitac
+          export TMPDIR="$RUNNER_TEMP/kill9"; mkdir -p "$TMPDIR"
+          export SEED=$(( (RANDOM << 15) | RANDOM )) ARTIFACTS="$RUNNER_TEMP/kill9-artifacts"
+          echo "seed=$SEED vitakv=$GITHUB_SHA vita=$(cat VITA_REF) mode=$MODE opt=$OPT" | tee "$TMPDIR/REPRO.txt"
+          VITAC="$PWD/vitac-bin/vitac" ITERATIONS="${{ matrix.rounds }}" tests/crash/run_crash.sh
+
+      - name: Upload failing data dir
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kill9-failure-${{ matrix.mode }}${{ matrix.opt }}
+          path: |
+            ${{ runner.temp }}/kill9
+            ${{ runner.temp }}/kill9-artifacts
+          retention-days: 14
+

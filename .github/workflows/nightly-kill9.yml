@@ -1,0 +1,88 @@
+name: Nightly kill -9
+
+on:
+  schedule:
+    - cron: '0 19 * * *'   # 02:00 Bangkok
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Rounds per native build
+        default: '2000'
+
+permissions:
+  contents: read
+
+jobs:
+  vitac:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: ref
+        run: echo "sha=$(tr -d '[:space:]' < VITA_REF)" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: vitac-bin
+          key: vitac-${{ runner.os }}-${{ steps.ref.outputs.sha }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          SHA: ${{ steps.ref.outputs.sha }}
+        run: |
+          rustup toolchain install stable --profile minimal
+          export RUSTUP_TOOLCHAIN=stable
+          git init -q vita
+          git -C vita fetch -q --depth 1 https://github.com/phosphorus-lab/vita "$SHA"
+          git -C vita checkout -q FETCH_HEAD
+          (cd vita && cargo build --release --bin vitac --locked --offline)
+          mkdir -p vitac-bin && install -m 755 vita/target/release/vitac vitac-bin/vitac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vitac
+          path: vitac-bin/vitac
+          retention-days: 3
+
+  kill9:
+    name: kill -9 long run (${{ matrix.name }})
+    needs: vitac
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: native -O2, mode: native, opt: -O2, scale: 1 }
+          - { name: native -O0, mode: native, opt: -O0, scale: 2 }
+          - { name: interpreter, mode: run, opt: '', scale: 20 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18 lld-18 libclang-rt-18-dev
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v4
+        with:
+          name: vitac
+          path: vitac-bin
+      - env:
+          MODE: ${{ matrix.mode }}
+          OPT: ${{ matrix.opt }}
+          ROUNDS: ${{ inputs.rounds || '2000' }}
+        run: |
+          chmod +x vitac-bin/vitac
+          export TMPDIR="$RUNNER_TEMP/kill9"; mkdir -p "$TMPDIR"
+          export SEED=$(( (RANDOM << 15) | RANDOM )) ARTIFACTS="$RUNNER_TEMP/kill9-artifacts"
+          N=$(( ROUNDS / ${{ matrix.scale }} ))
+          echo "seed=$SEED rounds=$N vitakv=$GITHUB_SHA vita=$(cat VITA_REF) mode=$MODE opt=$OPT" | tee "$TMPDIR/REPRO.txt"
+          VITAC="$PWD/vitac-bin/vitac" ITERATIONS="$N" tests/crash/run_crash.sh
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kill9-nightly-failure-${{ matrix.mode }}${{ matrix.opt }}
+          path: |
+            ${{ runner.temp }}/kill9
+            ${{ runner.temp }}/kill9-artifacts
+          retention-days: 30
