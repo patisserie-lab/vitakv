@@ -503,6 +503,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Actual: none exist. `#stdlib::net`, `sync` and `thread` are fine, so this is only file I/O.
 - Status: still missing on 41a15b3.
 - Workaround (vitakv M1, src/wal.vita): the log is segmented, one file per record (`DIR/wal-<20-digit seq>`), each written with `file::try_write`. Recovery probes names in sequence order instead of listing the directory. Because rename is atomic, a record is never half-visible after `kill -9`, and an OK'd write survives a process crash (the page cache survives). **It does not survive power loss or a kernel crash**: nothing is synced, so the ROADMAP rule "sync the WAL before replying OK" cannot be met until Vita has `fsync`. Other costs: one file plus one temporary directory create/rename per write, so writes are slow and the data dir fills with files until `COMPACT`. A process killed mid-write can leave a `.vita-XXXXXX` staging directory in the data dir.
+- Opt-in workaround (Éclair, PR #41, not merged yet): `native/walio.c` is a C callback that writes a temp file, fsyncs it, renames it and fsyncs the directory. It is selected at build time and with `--wal-backend=walio`. See VN-026 for why it is build-time. Review found that a failure of the directory fsync after the rename is reported as an error although the record is already on disk.
 
 ### VN-025: `file::read` terminates on non-UTF-8 content
 - Category: missing feature
