@@ -183,9 +183,12 @@ fn parse_id(text: str) -> Result<usize, str> {
 }
 
 // Server-wide snapshots.
+// Refused inside a transaction: a snapshot is server-wide and must never
+// expose uncommitted writes (they could be rolled back).
 fn do_snapshot(c: Conn, sh: Shared) -> Out {
+    ? db::depth(c.db) > 0 { return out(c, sh, err("snapshot in transaction")); }
     $id = sh.next_id;
-    sh.snaps = db::Snaps::Snap(db::SnapEntry { id = id, state = view(c, sh), rest = sh.snaps });
+    sh.snaps = db::Snaps::Snap(db::SnapEntry { id = id, state = sh.committed, rest = sh.snaps });
     sh.next_id = id + 1;
     out(c, sh, value(str::format("{}", id)))
 }
