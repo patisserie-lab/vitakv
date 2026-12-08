@@ -47,8 +47,8 @@ for name in "${names[@]}"; do
     echo "FAIL $name: native output differs from expected"; sed 's/^/    /' "$WORK/d2"; ok=0; fi
   if ! diff -q "$WORK/run.out" "$WORK/nat.out" > /dev/null; then
     echo "FAIL $name: interpreter and native outputs differ (MISMATCH)"; ok=0; fi
-  # stderr is compared on its own: native block-buffers stdout, so a merged
-  # stream would reorder lines between modes (VN-011).
+  # stderr is compared on its own, so a runtime error must read the same in
+  # both modes. (Comparing merged streams also used to reorder lines, VN-011.)
   if ! diff -u "$WORK/run.err" "$WORK/nat.err" > "$WORK/d3"; then
     echo "FAIL $name: interpreter and native stderr differ (MISMATCH)"; sed 's/^/    /' "$WORK/d3"; ok=0; fi
   if [ "$(cat "$WORK/run.rc")" != "$(cat "$WORK/nat.rc")" ]; then
