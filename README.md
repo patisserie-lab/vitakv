@@ -192,6 +192,8 @@ commits. If two write the same key, the last to commit wins. A nested
 `ROLLBACK` drops only the writes since its `BEGIN`. Until M4 there is no
 snapshot isolation or conflict detection: a transaction doesn't see other
 clients' commits made after its `BEGIN`.
+`SNAPSHOT` inside a transaction is refused (`ERR snapshot in transaction`):
+snapshots are server-wide and never contain uncommitted writes.
 
 ## Project layout
 

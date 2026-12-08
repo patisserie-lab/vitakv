@@ -245,6 +245,16 @@ def main():
     check("restore in txn: applied", b.cmd("GET\tafter"), "NIL\n")
     check("restore in txn: kept own write", b.cmd("GET\tin_txn"), "=1\n")
 
+    # SNAPSHOT inside a transaction is refused and changes nothing.
+    a.cmd("BEGIN"); a.cmd("SET\tsnap_priv\tx")
+    check("snapshot in txn: refused", a.cmd("SNAPSHOT"), "ERR snapshot in transaction\n")
+    check("snapshot in txn: still in txn", a.cmd("DEPTH"), "=1\n")
+    check("snapshot in txn: write kept", a.cmd("GET\tsnap_priv"), "=x\n")
+    a.cmd("ROLLBACK")
+    check("snapshot in txn: no id used", b.cmd("SNAPSHOT"), "=2\n")
+    check("snapshot in txn: no private data", b.cmd("SGET\t2\tsnap_priv"), "NIL\n")
+    check("snapshot in txn: id 3 absent", b.cmd("SGET\t3\tsnap_priv"), "ERR no such snapshot\n")
+
     # kill -9 right after COMMIT OK: the whole transaction is recovered.
     a.cmd("BEGIN"); b.cmd("BEGIN")
     for i in range(50):
