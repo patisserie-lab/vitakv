@@ -215,6 +215,7 @@ type replies `ERR wrong type`.
 | string | `SET`, `GET`, `INCR`, `DECR`, `INCRBY`, `DECRBY` |
 | list | `LPUSH`, `RPUSH`, `LPOP`, `RPOP`, `LLEN`, `LRANGE` |
 | hash | `HSET`, `HGET`, `HDEL`, `HGETALL`, `HLEN` |
+| set | `SADD`, `SREM`, `SISMEMBER`, `SMEMBERS`, `SCARD` |
 | any | `DEL`, `TYPE`, `KEYS`, `COUNT` |
 
 Every write is logged as the key's resulting entry (type, contents and

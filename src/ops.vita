@@ -9,7 +9,7 @@
 // Operations: SET k v (tabs allowed in v; drops any expiry) | DEL k (no-op
 // when absent) | CLEAR | PUT k kind exp value (a whole entry, persist v2
 // line) | INCRBY k n | LPUSH k v... | RPUSH k v... | LPOP k | RPOP k |
-// HSET k f v [f v ...] | HDEL k f...
+// HSET k f v [f v ...] | HDEL k f... | SADD k m... | SREM k m...
 //
 // run() expects a store already purged of expired keys at `now`.
 
@@ -201,6 +201,42 @@ fn hdel(s: store::Store, f: str[]) -> Res {
     }
 }
 
+// ---- sets -------------------------------------------------------------
+
+@fn member_index(parts: str[], m: str) -> usize {
+    $n = parts.len();
+    * i: 0usize..n { ? parts[i] == m { return i; } }
+    n
+}
+
+fn append1(parts: str[], a: str) -> str[] {
+    $n = parts.len();
+    $r = [""; n + 1];
+    * i: 0usize..n { r[i] = parts[i]; }
+    r[n] = a;
+    r
+}
+
+// f = [SADD|SREM, key, m1, ...]; replies the number of members added or
+// removed. Members keep the order they were first added in.
+fn sadd_srem(s: store::Store, f: str[], add: bool) -> Res {
+    ? f.len() < 3 { return fail(s, "bad operation"); }
+    elements(s, f[1], "set") => {
+        Result::Ok(old) => {
+            $m = old;
+            $count: usize = 0;
+            * i: 2usize..f.len() {
+                $at = member_index(m, f[i]);
+                ? add && at == m.len() { m = append1(m, f[i]); count += 1; }
+                ? !add && at < m.len() { m = remove_at(m, at, 1usize); count += 1; }
+            }
+            $r = value(str::format("{}", count));
+            count == 0 ? { same(s, r) }! { ok(store_items(s, f[1], "set", m), r) }
+        },
+        Result::Err(e) => fail(s, e),
+    }
+}
+
 // ---- dispatch ---------------------------------------------------------
 
 @fn run(s: store::Store, op: str, now: i64) -> Res {
@@ -224,6 +260,8 @@ fn hdel(s: store::Store, f: str[]) -> Res {
         "RPOP" => pop(s, k, false),
         "HSET" => hset(s, f),
         "HDEL" => hdel(s, f),
+        "SADD" => sadd_srem(s, f, true),
+        "SREM" => sadd_srem(s, f, false),
         _ => fail(s, "bad operation"),
     }
 }

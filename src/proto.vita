@@ -287,6 +287,29 @@ fn do_hread(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
     }
 }
 
+// SADD k m [m ...] | SREM k m [m ...]
+fn do_set_write(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
+    ? f.len() < 3 || f[1].byte_len() == 0 { return usage(c, sh, str::format("{} key member [member ...]", verb)); }
+    write(c, sh, op_line(verb, f))
+}
+
+fn do_sismember(c: Conn, sh: Shared, f: str[]) -> Out {
+    ? f.len() != 3 || f[1].byte_len() == 0 { return usage(c, sh, "SISMEMBER key member"); }
+    ops::elements(view(c, sh), f[1], "set") => {
+        Result::Ok(m) => out(c, sh, value(ops::member_index(m, f[2]) < m.len() ? { "1" }! { "0" })),
+        Result::Err(e) => out(c, sh, err(e)),
+    }
+}
+
+// SMEMBERS k (members as a list) | SCARD k (number of members)
+fn do_sread(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
+    ? f.len() != 2 || f[1].byte_len() == 0 { return usage(c, sh, str::format("{} key", verb)); }
+    ops::elements(view(c, sh), f[1], "set") => {
+        Result::Ok(m) => verb == "SCARD" ? { out(c, sh, value(str::format("{}", m.len()))) }! { out(c, sh, list_reply(m)) },
+        Result::Err(e) => out(c, sh, err(e)),
+    }
+}
+
 // INCR k | DECR k | INCRBY k n | DECRBY k n
 fn do_incr(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
     $by = verb == "INCR" || verb == "DECR";
@@ -557,6 +580,11 @@ fn do_info(c: Conn, sh: Shared, clients: usize) -> Out {
         "HGET" => do_hget(c, sh, f),
         "HGETALL" => do_hread(c, sh, f, verb),
         "HLEN" => do_hread(c, sh, f, verb),
+        "SADD" => do_set_write(c, sh, f, verb),
+        "SREM" => do_set_write(c, sh, f, verb),
+        "SISMEMBER" => do_sismember(c, sh, f),
+        "SMEMBERS" => do_sread(c, sh, f, verb),
+        "SCARD" => do_sread(c, sh, f, verb),
         "COUNT" => out(c, sh, value(str::format("{}", store::size(view(c, sh))))),
         "KEYS" => do_keys(c, sh),
         "SNAPSHOT" => do_snapshot(c, sh),

@@ -139,6 +139,19 @@ first set.
 | `HGETALL key` | `*2N` then field, value, field, value, ... (`*0` when missing) | `ERR wrong type` |
 | `HLEN key` | `=N`, the number of fields (`=0` when missing) | `ERR wrong type` |
 
+### Sets
+
+A set holds distinct members. `SMEMBERS` lists them in the order they were
+first added.
+
+| Command | Reply | Errors |
+|---|---|---|
+| `SADD key member [member ...]` | `=N`, the number of members that were new | `ERR wrong type` |
+| `SREM key member [member ...]` | `=N`, the number of members removed | `ERR wrong type` |
+| `SISMEMBER key member` | `=1` or `=0` | `ERR wrong type` |
+| `SMEMBERS key` | `*N` then one `=member` line per member (`*0` when missing) | `ERR wrong type` |
+| `SCARD key` | `=N`, the number of members (`=0` when missing) | `ERR wrong type` |
+
 ### Snapshots
 
 Snapshot ids are server-wide: a snapshot taken by one client can be read or

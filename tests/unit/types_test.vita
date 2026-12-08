@@ -99,6 +99,16 @@ fn main() {
     t = check(t, "hset on list", run(l, "HSET\tl\ta\t1"), "ERR wrong type");
     t = check(t, "hash replay", persist::encode(replay(h)), persist::encode(h));
 
+    // ---- sets ----
+    $z = after(e, "SADD\tz\tb\ta\tb");
+    t = check(t, "sadd dedupes, keeps order", store::get(z, "z").unwrap(), "b\ta\t");
+    t = check(t, "sadd reply", run(z, "SADD\tz\ta\tc\tc"), "=1\n");
+    t = check(t, "sadd existing unchanged", str::format("{}", ops::run(z, "SADD\tz\ta", 0i64).changed), "false");
+    t = check(t, "srem", store::get(after(z, "SREM\tz\tb"), "z").unwrap(), "a\t");
+    t = check(t, "srem all deletes", str::format("{}", store::has(after(z, "SREM\tz\ta\tb"), "z")), "false");
+    t = check(t, "sadd on hash", run(h, "SADD\th\tm"), "ERR wrong type");
+    t = check(t, "set replay", persist::encode(replay(z)), persist::encode(z));
+
     // ---- expiry ----
     $x = store::put_entry(store::put_entry(store::put(e, "a", "1"), "b", "string", "2", 1000i64), "c", "string", "3", 2000i64);
     t = check(t, "purge before deadline", str::format("{}", store::size(store::purge(x, 999i64))), "3");
