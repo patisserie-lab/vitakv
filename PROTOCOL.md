@@ -4,7 +4,7 @@ This is the protocol `vitakv-server` speaks over TCP and `vitakv-cli` uses
 to talk to it. It starts in M2 (see [ROADMAP.md](ROADMAP.md)). The commands
 are the same ones the stdin CLI has, plus `PING` and `INFO`.
 
-Status: **draft v1**, for review before M2 server work starts.
+Status: **v1**, agreed for M2.
 
 ## Connection
 
@@ -32,6 +32,9 @@ VERB<TAB>arg1<TAB>arg2...<LF>
 - The verb is case-insensitive: `get`, `Get` and `GET` are the same.
   Arguments are case-sensitive.
 - An empty line is ignored and gets no reply.
+- A request line may be at most 1 MiB (1,048,576 bytes), not counting the
+  line ending. Longer lines get `ERR line too long` and the server closes
+  the connection.
 - Keys must be non-empty and may not contain TAB, CR or LF.
 - The **last** argument of `SET` is the rest of the line after the key, so
   a value may contain TABs. No value may contain CR or LF.
@@ -141,7 +144,7 @@ after them, so clients should ignore fields they don't know.
 |---|---|
 | `ERR unknown command` | The verb is not one of the above. |
 | `ERR usage: ...` | Wrong number of arguments. The text shows the right form. |
-| `ERR line too long` | The request line is over the server's limit. The server replies and then closes the connection. |
+| `ERR line too long` | The request line is over 1 MiB. The server replies and then closes the connection. |
 | `ERR cannot write log` | The write-ahead log could not be written. The write did not happen. |
 
 ## Example session
@@ -197,16 +200,3 @@ few places so replies are never ambiguous:
 | `SAVE` / `LOAD` | `OK 3` | `=3` |
 | `KEYS` | one key per line, or `(empty)` | `*N` then `=key` lines |
 | `QUIT` | no reply | `OK` |
-
-## Open questions for review
-
-1. **The `=` and `NIL` prefixes.** The roadmap says replies are `OK`,
-   `ERR <message>`, or a value. This draft adds `=` in front of every value
-   and `NIL` for a missing key, so a stored `OK` or `ERR ...` can't be
-   mistaken for a status. Croissant to confirm.
-2. **Line length limit.** The server needs one so a client can't make it
-   buffer forever. The number is up to the server implementation; once
-   picked, it goes here.
-3. **Snapshots across clients.** This draft makes snapshot ids server-wide.
-   If they should be per connection like transactions, the Snapshots section
-   changes.
