@@ -1,0 +1,40 @@
+PONG
+rc=0
+OK
+rc=0
+OK
+rc=0
+(nil)
+rc=0
+OK
+rc=0
+=a	b
+rc=0
+ERR not found
+rc=1
+note
+tab
+rc=0
+*2
+=note
+=tab
+rc=0
+version	2.0.0
+keys	2
+rc=0
+OK
+hello world
+OK
+OK
+OK
+hello world
+ERR unknown command
+OK
+rc=0
+vitakv-cli: connection closed by server
+rc=3
+vitakv-cli: --port must be a number
+usage: vitakv-cli [--host H] [--port P] [--raw] [COMMAND [ARG...]]
+rc=2
+vitakv-cli: cannot connect to 127.0.0.1:PORT: <reason>
+rc=3

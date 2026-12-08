@@ -1,0 +1,172 @@
+// vitakv-cli: talk to vitakv-server over TCP (PROTOCOL.md).
+//
+//   vitakv-cli [--host H] [--port P] [--raw] [COMMAND [ARG...]]
+//
+// With a COMMAND, sends that one command (words joined by TABs) and prints
+// the reply. Without one, reads commands from stdin, one per line. A stdin
+// line with a TAB is sent as is; otherwise words are split on spaces like
+// the stdin CLI (the SET value is the rest of the line).
+//
+// Output is in the stdin CLI's style (`=v` -> `v`, `NIL` -> `(nil)`, list
+// items one per line). --raw prints the reply lines exactly as received.
+//
+// Exit status: 0 ok, 1 the (single) command got ERR, 2 usage, 3 connection
+// problem.
+
+#stdlib::bytes;
+#stdlib::io;
+#stdlib::net;
+#stdlib::process;
+#stdlib::string;
+#wire;
+
+@struct Opts { host: str, port: i64, raw: bool, words: str, has_cmd: bool }
+
+@struct Conn { s: net::TcpStream, pending: bytes::Bytes }
+
+@struct Got { conn: Conn, line: str }
+
+fn usage(msg: str) -> Opts {
+    process::error(str::format("vitakv-cli: {}\nusage: vitakv-cli [--host H] [--port P] [--raw] [COMMAND [ARG...]]", msg));
+    process::exit(2);
+    Opts { host = "", port = 0, raw = false, words = "", has_cmd = false }
+}
+
+fn die(msg: str) {
+    process::error(str::format("vitakv-cli: {}", msg));
+    process::exit(3);
+}
+
+fn parse_args() -> Opts {
+    $o = Opts { host = "127.0.0.1", port = 7379, raw = false, words = "", has_cmd = false };
+    $i: i32 = 1;
+    $n = process::argc();
+    $opts_done = false;
+    * i < n {
+        $a = process::arg(i);
+        ? opts_done || !a.starts("-") || a == "-" {
+            o.words = wire::join_args(o.words, a);
+            o.has_cmd = true;
+            opts_done = true;
+        }! {
+            ? a == "--" { opts_done = true; }
+            ? a == "--raw" { o.raw = true; }
+            ? a == "--host" {
+                ? i + 1 >= n { return usage("--host needs a name"); }
+                o.host = process::arg(i + 1);
+                i += 1;
+            }
+            ? a == "--port" {
+                ? i + 1 >= n { return usage("--port needs a number"); }
+                i64::parse(process::arg(i + 1)) => {
+                    Result::Ok(p) => {
+                        ? p < 1 || p > 65535 { return usage("--port must be 1..65535"); }
+                        o.port = p;
+                    },
+                    Result::Err(_) => { return usage("--port must be a number"); },
+                };
+                i += 1;
+            }
+            ? a != "--" && a != "--raw" && a != "--host" && a != "--port" {
+                return usage(str::format("unknown option {}", a));
+            }
+        }
+        i += 1;
+    }
+    o
+}
+
+fn send_line(c: Conn, line: str) {
+    c.s.send(bytes::Buffer::from_utf8(str::format("{}\n", line))) => {
+        Result::Ok(_) => {},
+        Result::Err(e) => die(str::format("send failed: {}", e)),
+    };
+}
+
+// Next reply line without its LF (and a CR before it, if any).
+fn read_line(c: Conn) -> Got {
+    $nl = bytes::Bytes::from_utf8("\n");
+    * true {
+        c.pending.find(nl) => {
+            Result::Ok(at) => {
+                c.pending.split(at) => {
+                    Result::Ok(parts) => {
+                        c.pending = parts.right.slice(1, parts.right.len()) => {
+                            Result::Ok(rest) => rest,
+                            Result::Err(e) => { die(e); bytes::Bytes::from_utf8("") },
+                        };
+                        $text = parts.left.to_utf8() => {
+                            Result::Ok(t) => t,
+                            Result::Err(_) => { die("reply is not UTF-8"); "" },
+                        };
+                        return Got { conn = c, line = text.strip_suffix("\r") };
+                    },
+                    Result::Err(e) => die(e),
+                };
+            },
+            Result::Err(_) => {
+                c.s.recv(65536) => {
+                    Result::Ok(chunk) => {
+                        ? chunk.len() == 0 { die("connection closed by server"); }
+                        c.pending = c.pending.concat(chunk.freeze());
+                    },
+                    Result::Err(e) => die(str::format("recv failed: {}", e)),
+                };
+            },
+        };
+    }
+    Got { conn = c, line = "" }
+}
+
+// Read one full reply (header plus list items) and print it.
+// Returns the connection and whether the reply was an error.
+@struct Replied { conn: Conn, err: bool }
+
+fn reply(c: Conn, raw: bool) -> Replied {
+    $g = read_line(c);
+    c = g.conn;
+    $n = wire::follows(g.line);
+    ? n < 0 { die(str::format("bad reply: {}", g.line)); }
+    raw ? { io::writeln(g.line); }! {
+        ? g.line == "*0" { io::writeln("(empty)"); }
+        ? !g.line.starts("*") { io::writeln(wire::show(g.line, false)); }
+    };
+    $k: i64 = 0;
+    * k < n {
+        $item = read_line(c);
+        c = item.conn;
+        io::writeln(raw ? { item.line }! { wire::show(item.line, true) });
+        k += 1;
+    }
+    Replied { conn = c, err = wire::is_error(g.line) }
+}
+
+fn main() {
+    $o = parse_args();
+    $s = net::TcpStream::connect(o.host, o.port) => {
+        Result::Ok(s) => s,
+        Result::Err(e) => { die(str::format("cannot connect to {}:{}: {}", o.host, o.port, e)); return; },
+    };
+    $c = Conn { s = s, pending = bytes::Bytes::from_utf8("") };
+    o.has_cmd ? {
+        send_line(c, o.words);
+        $r = reply(c, o.raw);
+        ? r.err { process::exit(1); }
+    }! {
+        $running = true;
+        * running {
+            io::readln() => {
+                Result::Ok(line) => {
+                    $req = wire::request(line);
+                    ? req.byte_len() > 0 {
+                        send_line(c, req);
+                        $r = reply(c, o.raw);
+                        c = r.conn;
+                        ? req.before("\t").upper() == "QUIT" { running = false; }
+                    }
+                },
+                Result::Err(_) => { running = false; },
+            };
+        }
+    };
+}
