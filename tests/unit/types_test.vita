@@ -5,6 +5,7 @@
 #stdlib::string;
 #ops;
 #persist;
+#proto;
 #store;
 #wal;
 
@@ -115,6 +116,21 @@ fn main() {
     t = check(t, "purge at deadline", str::format("{}", store::size(store::purge(x, 1000i64))), "2");
     t = check(t, "purge later", str::format("{}", store::size(store::purge(x, 5000i64))), "1");
     t = check(t, "purge keeps no-expiry", store::key_at(store::purge(x, 5000i64), 0usize), "a");
+
+    t = check(t, "pexpireat sets deadline", str::format("{}", store::exp_of(after(z, "PEXPIREAT\tz\t5000"), "z")), "5000");
+    t = check(t, "pexpireat keeps kind", store::kind_of(after(z, "PEXPIREAT\tz\t5000"), "z"), "set");
+    t = check(t, "pexpireat reply", run(z, "PEXPIREAT\tz\t5000"), "=1\n");
+    t = check(t, "pexpireat missing", run(e, "PEXPIREAT\tz\t5000"), "=0\n");
+    t = check(t, "pexpireat past deletes", str::format("{}", store::has(after(z, "PEXPIREAT\tz\t1000"), "z")), "false");
+    t = check(t, "persist", str::format("{}", store::exp_of(after(after(z, "PEXPIREAT\tz\t5000"), "PERSIST\tz"), "z")), "0");
+    t = check(t, "persist reply", run(after(z, "PEXPIREAT\tz\t5000"), "PERSIST\tz"), "=1\n");
+    t = check(t, "persist without expiry", run(z, "PERSIST\tz"), "=0\n");
+    $ttl = after(after(h, "PEXPIREAT\th\t4102444800000"), "SADD\tq\tm");
+    t = check(t, "expiry replay", persist::encode(replay(ttl)), persist::encode(ttl));
+    t = check(t, "expiry roundtrip", roundtrip(ttl), "same");
+    // Periodic sweep: a deadline in 1970 is long past.
+    $sh = proto::Shared::new(store::put_entry(store::put(e, "a", "1"), "old", "string", "x", 1i64), wal::Wal::off(), "");
+    t = check(t, "sweep drops expired", str::format("{}", store::size(proto::sweep(sh).committed)), "1");
 
     // ---- persist ----
     t = check(t, "plain store writes v1", persist::encode(store::put(e, "k", "v\tw")), "k\tv\tw\n");

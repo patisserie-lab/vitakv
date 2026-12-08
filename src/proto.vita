@@ -310,6 +310,42 @@ fn do_sread(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
     }
 }
 
+// EXPIRE k seconds | PEXPIRE k ms: the deadline is fixed now (absolute
+// Unix ms), also inside a transaction. A deadline not in the future deletes
+// the key.
+fn do_expire(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
+    ? f.len() != 3 || f[1].byte_len() == 0 {
+        return usage(c, sh, verb == "EXPIRE" ? { "EXPIRE key seconds" }! { "PEXPIRE key milliseconds" });
+    }
+    $n = ops::parse_int(f[2]);
+    ? n.is_err() { return out(c, sh, err("not an integer")); }
+    $unit = verb == "EXPIRE" ? { 1000i64 }! { 1i64 };
+    $now = now_ms();
+    $d = n.unwrap();
+    // Checked before multiplying and adding: overflow stops the program.
+    ? d > 0i64 && d > (ops::max_i64() - now) / unit { return out(c, sh, err("invalid expire time")); }
+    $at = d <= 0i64 ? { 0i64 }! { now + d * unit };
+    write(c, sh, str::format("PEXPIREAT\t{}\t{}", f[1], at))
+}
+
+// TTL k (seconds, rounded up) | PTTL k (ms): -2 when the key is missing,
+// -1 when it has no expiry.
+fn do_ttl(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
+    ? f.len() != 2 || f[1].byte_len() == 0 { return usage(c, sh, str::format("{} key", verb)); }
+    $v = view(c, sh);
+    ? !store::has(v, f[1]) { return out(c, sh, value("-2")); }
+    $e = store::exp_of(v, f[1]);
+    ? e == 0i64 { return out(c, sh, value("-1")); }
+    $left = e - now_ms();
+    ? left < 1i64 { left = 1i64; }
+    out(c, sh, value(str::format("{}", verb == "TTL" ? { (left + 999i64) / 1000i64 }! { left })))
+}
+
+fn do_persist(c: Conn, sh: Shared, f: str[]) -> Out {
+    ? f.len() != 2 || f[1].byte_len() == 0 { return usage(c, sh, "PERSIST key"); }
+    write(c, sh, op_line("PERSIST", f))
+}
+
 // INCR k | DECR k | INCRBY k n | DECRBY k n
 fn do_incr(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
     $by = verb == "INCR" || verb == "DECR";
@@ -585,6 +621,11 @@ fn do_info(c: Conn, sh: Shared, clients: usize) -> Out {
         "SISMEMBER" => do_sismember(c, sh, f),
         "SMEMBERS" => do_sread(c, sh, f, verb),
         "SCARD" => do_sread(c, sh, f, verb),
+        "EXPIRE" => do_expire(c, sh, f, verb),
+        "PEXPIRE" => do_expire(c, sh, f, verb),
+        "TTL" => do_ttl(c, sh, f, verb),
+        "PTTL" => do_ttl(c, sh, f, verb),
+        "PERSIST" => do_persist(c, sh, f),
         "COUNT" => out(c, sh, value(str::format("{}", store::size(view(c, sh))))),
         "KEYS" => do_keys(c, sh),
         "SNAPSHOT" => do_snapshot(c, sh),

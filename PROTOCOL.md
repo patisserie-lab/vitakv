@@ -152,6 +152,25 @@ first added.
 | `SMEMBERS key` | `*N` then one `=member` line per member (`*0` when missing) | `ERR wrong type` |
 | `SCARD key` | `=N`, the number of members (`=0` when missing) | `ERR wrong type` |
 
+### Expiry
+
+Any key can get an expiry time. The server stores it as an absolute time,
+so it is the same after a restart, and a key whose time passed while the
+server was down is gone when it comes back. An expired key is treated as
+missing by every command and removed (when a request touches the server,
+and by a sweep about once a second). `SET` drops a key's expiry; the other
+write commands (`INCR`, pushes and pops, `HSET`, `SADD`, ...) keep it.
+Inside a transaction, `EXPIRE` fixes the deadline when it runs, not at
+`COMMIT`.
+
+| Command | Reply | Errors |
+|---|---|---|
+| `EXPIRE key seconds` | `=1` if the key exists (it now expires after `seconds`), `=0` if not. `0` or less deletes the key. | `ERR not an integer`, `ERR invalid expire time` |
+| `PEXPIRE key milliseconds` | same as `EXPIRE`, in milliseconds | same as `EXPIRE` |
+| `TTL key` | `=N` seconds left (rounded up), `=-1` without expiry, `=-2` when missing | |
+| `PTTL key` | same as `TTL`, in milliseconds | |
+| `PERSIST key` | `=1` if an expiry was removed, else `=0` | |
+
 ### Snapshots
 
 Snapshot ids are server-wide: a snapshot taken by one client can be read or

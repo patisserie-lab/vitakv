@@ -9,7 +9,9 @@
 // Operations: SET k v (tabs allowed in v; drops any expiry) | DEL k (no-op
 // when absent) | CLEAR | PUT k kind exp value (a whole entry, persist v2
 // line) | INCRBY k n | LPUSH k v... | RPUSH k v... | LPOP k | RPOP k |
-// HSET k f v [f v ...] | HDEL k f... | SADD k m... | SREM k m...
+// HSET k f v [f v ...] | HDEL k f... | SADD k m... | SREM k m... |
+// PEXPIREAT k ms (absolute Unix ms; at or before `now` deletes the key) |
+// PERSIST k
 //
 // run() expects a store already purged of expired keys at `now`.
 
@@ -237,6 +239,26 @@ fn sadd_srem(s: store::Store, f: str[], add: bool) -> Res {
     }
 }
 
+// ---- expiry -----------------------------------------------------------
+
+// Replies =1 when the key exists (and gets the deadline), else =0.
+fn pexpireat(s: store::Store, key: str, at_text: str, now: i64) -> Res {
+    $at = parse_int(at_text);
+    ? at.is_err() || at.unwrap() < 0i64 { return fail(s, "bad operation"); }
+    $i = store::index_of(s, key);
+    ? i >= store::size(s) { return same(s, value("0")); }
+    at.unwrap() <= now ? { ok(store::delete(s, key), value("1")) }! {
+        ok(store::put_entry(s, key, store::kind_at(s, i), store::value_at(s, i), at.unwrap()), value("1"))
+    }
+}
+
+// Replies =1 when an expiry was removed, else =0.
+fn persist_key(s: store::Store, key: str) -> Res {
+    $i = store::index_of(s, key);
+    ? i >= store::size(s) || store::exp_at(s, i) == 0i64 { return same(s, value("0")); }
+    ok(store::put_entry(s, key, store::kind_at(s, i), store::value_at(s, i), 0i64), value("1"))
+}
+
 // ---- dispatch ---------------------------------------------------------
 
 @fn run(s: store::Store, op: str, now: i64) -> Res {
@@ -262,6 +284,8 @@ fn sadd_srem(s: store::Store, f: str[], add: bool) -> Res {
         "HDEL" => hdel(s, f),
         "SADD" => sadd_srem(s, f, true),
         "SREM" => sadd_srem(s, f, false),
+        "PEXPIREAT" => f.len() != 3 ? { fail(s, "bad operation") }! { pexpireat(s, k, f[2], now) },
+        "PERSIST" => persist_key(s, k),
         _ => fail(s, "bad operation"),
     }
 }
