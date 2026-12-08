@@ -86,6 +86,19 @@ fn main() {
     t = check(t, "push on string", run(store::put(e, "s", "x"), "LPUSH\ts\ta"), "ERR wrong type");
     t = check(t, "list replay", persist::encode(replay(l)), persist::encode(l));
 
+    // ---- hashes ----
+    $h = after(e, "HSET\th\ta\t1\tb\t2");
+    t = check(t, "hset text", store::get(h, "h").unwrap(), "a\t1\tb\t2\t");
+    t = check(t, "hset reply counts new", run(h, "HSET\th\ta\t9\tc\t3"), "=1\n");
+    t = check(t, "hset update", store::get(after(h, "HSET\th\ta\t9"), "h").unwrap(), "a\t9\tb\t2\t");
+    t = check(t, "field index skips values", str::format("{}", ops::field_index(store::items("x\ta\ta\tb\t"), "a")), "2");
+    t = check(t, "hdel", store::get(after(h, "HDEL\th\ta"), "h").unwrap(), "b\t2\t");
+    t = check(t, "hdel none unchanged", str::format("{}", ops::run(h, "HDEL\th\tz", 0i64).changed), "false");
+    t = check(t, "hdel all deletes", str::format("{}", store::has(after(h, "HDEL\th\ta\tb"), "h")), "false");
+    t = check(t, "hset odd fields", run(e, "HSET\th\ta"), "ERR bad operation");
+    t = check(t, "hset on list", run(l, "HSET\tl\ta\t1"), "ERR wrong type");
+    t = check(t, "hash replay", persist::encode(replay(h)), persist::encode(h));
+
     // ---- expiry ----
     $x = store::put_entry(store::put_entry(store::put(e, "a", "1"), "b", "string", "2", 1000i64), "c", "string", "3", 2000i64);
     t = check(t, "purge before deadline", str::format("{}", store::size(store::purge(x, 999i64))), "3");

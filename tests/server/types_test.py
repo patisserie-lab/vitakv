@@ -187,7 +187,66 @@ def test_lists(args):
     c.close()
     srv.stop()
 
-SECTIONS = {"incr": test_incr, "lists": test_lists}
+# ---- hashes (#29) ---------------------------------------------------------
+
+def test_hashes(args):
+    data = tempfile.mkdtemp(prefix="vkv-types-hash-")
+    srv = Server(args.server, data)
+    a, b = Conn(srv.port), Conn(srv.port)
+    check("hset new", a.cmd("HSET\th\tname\tada\tlang\tvita"), "=2\n")
+    check("hset update + new", a.cmd("HSET\th\tname\tgrace\tyear\t1906"), "=1\n")
+    check("hget", b.cmd("HGET\th\tname"), "=grace\n")
+    check("hget missing field", b.cmd("HGET\th\tnope"), "NIL\n")
+    check("hget missing key", b.cmd("HGET\tnope\tf"), "NIL\n")
+    check("hgetall (insertion order)", b.cmd("HGETALL\th"), "*6\n=name\n=grace\n=lang\n=vita\n=year\n=1906\n")
+    check("hgetall missing", b.cmd("HGETALL\tnope"), "*0\n")
+    check("hlen", b.cmd("HLEN\th"), "=3\n")
+    check("type hash", b.cmd("TYPE\th"), "=hash\n")
+    check("field named like a value", a.cmd("HSET\th\tgrace\tx"), "=1\n")
+    check("hget value-named field", b.cmd("HGET\th\tgrace"), "=x\n")
+    check("hget name unchanged", b.cmd("HGET\th\tname"), "=grace\n")
+    check("hdel", a.cmd("HDEL\th\tgrace\tlang\tnope"), "=2\n")
+    check("hdel none", a.cmd("HDEL\th\tnope"), "=0\n")
+    check("after hdel", b.cmd("HGETALL\th"), "*4\n=name\n=grace\n=year\n=1906\n")
+    check("empty field and value", a.cmd("HSET\th\t\t"), "=1\n")
+    check("hget empty field", b.cmd("HGET\th\t"), "=\n")
+    a.cmd("HSET\tgone\tf\tv")
+    check("hdel last field", a.cmd("HDEL\tgone\tf"), "=1\n")
+    check("empty hash deleted", b.cmd("TYPE\tgone"), "=none\n")
+    check("hset usage (odd)", a.cmd("HSET\th\tf"), "ERR usage: HSET key field value [field value ...]\n")
+    check("hset usage (odd 2)", a.cmd("HSET\th\tf\tv\tg"), "ERR usage: HSET key field value [field value ...]\n")
+    check("hdel usage", a.cmd("HDEL\th"), "ERR usage: HDEL key field [field ...]\n")
+    check("hget usage", a.cmd("HGET\th"), "ERR usage: HGET key field\n")
+    a.cmd("SET\ts\tv"); a.cmd("RPUSH\tl\tx")
+    for cmd in ["HSET\ts\tf\tv", "HDEL\ts\tf", "HGET\ts\tf", "HGETALL\ts", "HLEN\ts", "HGET\tl\tf"]:
+        check(f"wrong type: {cmd.split(chr(9))[0]} on {cmd.split(chr(9))[1]}", a.cmd(cmd), "ERR wrong type\n")
+    for cmd in ["GET\th", "LPUSH\th\tx", "LRANGE\th\t0\t-1", "INCR\th"]:
+        check(f"wrong type: {cmd.split(chr(9))[0]} on hash", a.cmd(cmd), "ERR wrong type\n")
+
+    # Transactions: HSETs of different fields from two txns both survive.
+    a.cmd("BEGIN"); b.cmd("BEGIN")
+    a.cmd("HSET\tu\tfa\t1"); b.cmd("HSET\tu\tfb\t2")
+    check("txn: A private", a.cmd("HGETALL\tu"), "*2\n=fa\n=1\n")
+    a.cmd("COMMIT"); b.cmd("COMMIT")
+    check("txn: both fields", a.cmd("HGETALL\tu"), "*4\n=fa\n=1\n=fb\n=2\n")
+    a.cmd("BEGIN"); b.cmd("BEGIN")
+    a.cmd("HSET\tu\tfa\tA"); b.cmd("HSET\tu\tfa\tB")
+    b.cmd("COMMIT"); a.cmd("COMMIT")
+    check("txn: same field, last committer wins", b.cmd("HGET\tu\tfa"), "=A\n")
+    a.cmd("BEGIN"); a.cmd("HDEL\tu\tfb"); a.cmd("BEGIN"); a.cmd("HSET\tu\tfc\t3"); a.cmd("ROLLBACK"); a.cmd("COMMIT")
+    check("txn: nested rollback", b.cmd("HGETALL\tu"), "*2\n=fa\n=A\n")
+    for i in range(25):
+        a.cmd(f"HSET\tbig\tf{i}\tv{i}\tg{i}\tw{i}")
+    a.cmd("HDEL\tbig\tf3")
+    a.close(); b.close()
+    srv = durability("hashes", args, srv, data)
+    c = Conn(srv.port)
+    check("hashes after restart", c.cmd("HLEN\tbig"), "=49\n")
+    check("hset after restart", c.cmd("HSET\tbig\tf3\tback"), "=1\n")
+    c.close()
+    srv.stop()
+
+SECTIONS = {"incr": test_incr, "lists": test_lists, "hashes": test_hashes}
 
 def main():
     ap = argparse.ArgumentParser()

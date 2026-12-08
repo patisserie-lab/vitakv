@@ -8,7 +8,8 @@
 //
 // Operations: SET k v (tabs allowed in v; drops any expiry) | DEL k (no-op
 // when absent) | CLEAR | PUT k kind exp value (a whole entry, persist v2
-// line) | INCRBY k n | LPUSH k v... | RPUSH k v... | LPOP k | RPOP k
+// line) | INCRBY k n | LPUSH k v... | RPUSH k v... | LPOP k | RPOP k |
+// HSET k f v [f v ...] | HDEL k f...
 //
 // run() expects a store already purged of expired keys at `now`.
 
@@ -129,6 +130,77 @@ fn pop(s: store::Store, key: str, head: bool) -> Res {
     }
 }
 
+// ---- hashes -----------------------------------------------------------
+
+// Index of field `name` in hash items (field, value, field, value, ...),
+// or items.len() when absent.
+@fn field_index(parts: str[], name: str) -> usize {
+    $n = parts.len();
+    $i: usize = 0;
+    * i < n {
+        ? parts[i] == name { return i; }
+        i += 2;
+    }
+    n
+}
+
+fn append2(parts: str[], a: str, b: str) -> str[] {
+    $n = parts.len();
+    $r = [""; n + 2];
+    * i: 0usize..n { r[i] = parts[i]; }
+    r[n] = a;
+    r[n + 1] = b;
+    r
+}
+
+// Removes elements i..i+count.
+fn remove_at(parts: str[], i: usize, count: usize) -> str[] {
+    $n = parts.len();
+    $r = [""; n - count];
+    $w: usize = 0;
+    * j: 0usize..n {
+        ? j < i || j >= i + count { r[w] = parts[j]; w += 1; }
+    }
+    r
+}
+
+// f = [HSET, key, f1, v1, f2, v2, ...]; replies the number of new fields.
+fn hset(s: store::Store, f: str[]) -> Res {
+    ? f.len() < 4 || f.len() % 2 != 0 { return fail(s, "bad operation"); }
+    elements(s, f[1], "hash") => {
+        Result::Ok(old) => {
+            $h = old;
+            $added: usize = 0;
+            $i: usize = 2;
+            * i < f.len() {
+                $at = field_index(h, f[i]);
+                at < h.len() ? { h[at + 1] = f[i + 1]; }! { h = append2(h, f[i], f[i + 1]); added += 1; };
+                i += 2;
+            }
+            ok(store_items(s, f[1], "hash", h), value(str::format("{}", added)))
+        },
+        Result::Err(e) => fail(s, e),
+    }
+}
+
+// f = [HDEL, key, f1, ...]; replies the number of fields removed.
+fn hdel(s: store::Store, f: str[]) -> Res {
+    ? f.len() < 3 { return fail(s, "bad operation"); }
+    elements(s, f[1], "hash") => {
+        Result::Ok(old) => {
+            $h = old;
+            $gone: usize = 0;
+            * i: 2usize..f.len() {
+                $at = field_index(h, f[i]);
+                ? at < h.len() { h = remove_at(h, at, 2usize); gone += 1; }
+            }
+            $r = value(str::format("{}", gone));
+            gone == 0 ? { same(s, r) }! { ok(store_items(s, f[1], "hash", h), r) }
+        },
+        Result::Err(e) => fail(s, e),
+    }
+}
+
 // ---- dispatch ---------------------------------------------------------
 
 @fn run(s: store::Store, op: str, now: i64) -> Res {
@@ -150,6 +222,8 @@ fn pop(s: store::Store, key: str, head: bool) -> Res {
         "RPUSH" => push(s, f, false),
         "LPOP" => pop(s, k, true),
         "RPOP" => pop(s, k, false),
+        "HSET" => hset(s, f),
+        "HDEL" => hdel(s, f),
         _ => fail(s, "bad operation"),
     }
 }
