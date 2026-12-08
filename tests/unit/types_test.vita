@@ -1,0 +1,98 @@
+// Unit tests for the M3 layers: store (kinds, expiry), ops, persist v2 and
+// the WAL's key records. Run by tests/unit/run_unit_tests.sh.
+#stdlib::io;
+#stdlib::process;
+#stdlib::string;
+#ops;
+#persist;
+#store;
+#wal;
+
+@struct T { fails: i32 }
+
+fn check(t: T, name: str, got: str, want: str) -> T {
+    got == want ? { io::writeln(str::format("ok   {}", name)); }! {
+        io::writeln(str::format("FAIL {}\n  got:  {}\n  want: {}", name, got, want));
+        t.fails += 1;
+    };
+    t
+}
+
+// Runs `op` and renders the outcome as "reply" or "ERR msg".
+fn run(s: store::Store, op: str) -> str {
+    $r = ops::run(s, op, 1000i64);
+    r.err.byte_len() > 0 ? { str::format("ERR {}", r.err) }! { r.reply }
+}
+
+fn after(s: store::Store, op: str) -> store::Store { ops::run(s, op, 1000i64).s }
+
+// Encode, decode, encode again: must be identical.
+fn roundtrip(s: store::Store) -> str {
+    $e = persist::encode(s);
+    persist::decode(e) => {
+        Result::Ok(d) => persist::encode(d) == e ? { "same" }! { "differs" },
+        Result::Err(x) => x,
+    }
+}
+
+// Replays the key records of every key of `s` onto an empty store.
+fn replay(s: store::Store) -> store::Store {
+    $r = store::Store::empty();
+    * i: 0usize..store::size(s) {
+        r = wal::apply(r, wal::key_payload(s, store::key_at(s, i))).unwrap();
+    }
+    r
+}
+
+fn main() {
+    $t = T { fails = 0 };
+    $e = store::Store::empty();
+
+    // ---- integers ----
+    t = check(t, "parse 42", str::format("{}", ops::parse_int("42").unwrap_or(0i64)), "42");
+    t = check(t, "parse -0 rejected", str::format("{}", ops::parse_int("-0").is_err()), "true");
+    t = check(t, "parse +1 rejected", str::format("{}", ops::parse_int("+1").is_err()), "true");
+    t = check(t, "parse 01 rejected", str::format("{}", ops::parse_int("01").is_err()), "true");
+    t = check(t, "parse too big", str::format("{}", ops::parse_int("9223372036854775808").is_err()), "true");
+    t = check(t, "add max+0", str::format("{}", ops::add_checked(ops::max_i64(), 0i64).is_ok()), "true");
+    t = check(t, "add max+1", str::format("{}", ops::add_checked(ops::max_i64(), 1i64).is_err()), "true");
+    t = check(t, "add min-1", str::format("{}", ops::add_checked(ops::min_i64(), -1i64).is_err()), "true");
+    t = check(t, "add min+max", str::format("{}", ops::add_checked(ops::min_i64(), ops::max_i64()).unwrap_or(0i64)), "-1");
+    t = check(t, "incrby new", run(e, "INCRBY\tn\t5"), "=5\n");
+    $s = after(e, "INCRBY\tn\t5");
+    t = check(t, "incrby existing", run(s, "INCRBY\tn\t-7"), "=-2\n");
+    t = check(t, "incrby keeps expiry", str::format("{}",
+        store::exp_of(after(store::put_entry(e, "n", "string", "1", 5000i64), "INCRBY\tn\t1"), "n")), "5000");
+    t = check(t, "incrby on list", run(store::put_entry(e, "l", "list", "a\t", 0i64), "INCRBY\tl\t1"), "ERR wrong type");
+    t = check(t, "incrby bad value", run(store::put(e, "x", "1x"), "INCRBY\tx\t1"), "ERR value is not an integer");
+    t = check(t, "set drops expiry", str::format("{}",
+        store::exp_of(after(store::put_entry(e, "k", "string", "1", 5000i64), "SET\tk\t2"), "k")), "0");
+    t = check(t, "del missing is a no-op", str::format("{}", ops::run(e, "DEL\tk", 0i64).changed), "false");
+
+    // ---- expiry ----
+    $x = store::put_entry(store::put_entry(store::put(e, "a", "1"), "b", "string", "2", 1000i64), "c", "string", "3", 2000i64);
+    t = check(t, "purge before deadline", str::format("{}", store::size(store::purge(x, 999i64))), "3");
+    t = check(t, "purge at deadline", str::format("{}", store::size(store::purge(x, 1000i64))), "2");
+    t = check(t, "purge later", str::format("{}", store::size(store::purge(x, 5000i64))), "1");
+    t = check(t, "purge keeps no-expiry", store::key_at(store::purge(x, 5000i64), 0usize), "a");
+
+    // ---- persist ----
+    t = check(t, "plain store writes v1", persist::encode(store::put(e, "k", "v\tw")), "k\tv\tw\n");
+    $typed = store::put_entry(store::put(e, "s", "a\tb"), "l", "list", "x\t\ty\t", 1700000000000i64);
+    t = check(t, "typed store writes v2", persist::encode(typed),
+        "#vitakv 2\ns\tstring\t0\ta\tb\nl\tlist\t1700000000000\tx\t\ty\t\n");
+    t = check(t, "v2 roundtrip", roundtrip(typed), "same");
+    t = check(t, "v1 still loads", persist::encode(persist::decode("k\tv\n").unwrap()), "k\tv\n");
+    t = check(t, "v2 bad kind", str::format("{}", persist::decode("#vitakv 2\nk\tblob\t0\tv\n").is_err()), "true");
+    t = check(t, "v2 bad expiry", str::format("{}", persist::decode("#vitakv 2\nk\tstring\tx\tv\n").is_err()), "true");
+    t = check(t, "v2 short line", str::format("{}", persist::decode("#vitakv 2\nk\tstring\n").is_err()), "true");
+
+    // ---- WAL key records ----
+    t = check(t, "key record string", wal::key_payload(typed, "s"), "SET\ts\ta\tb");
+    t = check(t, "key record typed", wal::key_payload(typed, "l"), "PUT\tl\tlist\t1700000000000\tx\t\ty\t");
+    t = check(t, "key record absent", wal::key_payload(typed, "zz"), "DEL\tzz");
+    t = check(t, "replay of key records", persist::encode(replay(typed)), persist::encode(typed));
+
+    io::writeln(str::format("{} failures", t.fails));
+    ? t.fails > 0 { process::exit(1); }
+}

@@ -100,6 +100,11 @@ jobs:
           chmod +x vitac-bin/vitac
           VITAC="$PWD/vitac-bin/vitac" ./run_tests.sh
 
+      - name: Unit tests (tests/unit, interpreter + native)
+        env:
+          OPT: ${{ matrix.opt }}
+        run: VITAC="$PWD/vitac-bin/vitac" bash tests/unit/run_unit_tests.sh
+
   server:
     name: Server e2e (native ${{ matrix.opt }} + interpreter)
     needs: vitac

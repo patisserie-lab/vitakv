@@ -1,0 +1,98 @@
+// M3: write operations on a Store, shared by plain writes and transactions.
+//
+// An operation is one text line, `VERB<TAB>key<TAB>args...`. A write
+// outside a transaction runs its operation on the committed store; inside
+// one, on the private view, and the line is appended to the write-set. The
+// outermost COMMIT runs the write-set again, in order, on the store as it
+// is then, so e.g. two transactions that each INCR a key both count.
+//
+// Operations: SET k v (tabs allowed in v; drops any expiry) | DEL k (no-op
+// when absent) | CLEAR | PUT k kind exp value (a whole entry, persist v2
+// line) | INCRBY k n
+//
+// run() expects a store already purged of expired keys at `now`.
+
+#stdlib::string;
+#persist;
+#store;
+
+// `err` is "" on success. `changed` is false when the store is unchanged
+// (then nothing needs logging).
+@struct Res { s: store::Store, reply: str, err: str, changed: bool }
+
+fn ok(s: store::Store, reply: str) -> Res { Res { s = s, reply = reply, err = "", changed = true } }
+fn same(s: store::Store, reply: str) -> Res { Res { s = s, reply = reply, err = "", changed = false } }
+fn fail(s: store::Store, e: str) -> Res { Res { s = s, reply = "", err = e, changed = false } }
+
+@fn value(v: str) -> str { str::format("={}\n", v) }
+
+@fn wrong_type() -> str { "wrong type" }
+
+// The key an operation writes ("" for CLEAR).
+@fn key_of(op: str) -> str {
+    ? !op.contains("\t") { return ""; }
+    $rest = op.after("\t");
+    rest.contains("\t") ? { rest.before("\t") }! { rest }
+}
+
+// ---- integers ---------------------------------------------------------
+
+@fn max_i64() -> i64 { 9223372036854775807i64 }
+@fn min_i64() -> i64 { -9223372036854775807i64 - 1i64 }
+
+// Only the canonical form ("12", "-3"; not "+3", "007", " 1").
+@fn parse_int(text: str) -> Result<i64, str> {
+    i64::parse(text) => {
+        Result::Ok(n) => str::format("{}", n) == text ? { Result::Ok(n) }! { Result::Err("not an integer") },
+        Result::Err(_) => Result::Err("not an integer"),
+    }
+}
+
+// Checked before adding: vita arithmetic overflow stops the program.
+@fn add_checked(a: i64, b: i64) -> Result<i64, str> {
+    ? b > 0i64 && a > max_i64() - b { return Result::Err("increment or decrement would overflow"); }
+    ? b < 0i64 && a < min_i64() - b { return Result::Err("increment or decrement would overflow"); }
+    Result::Ok(a + b)
+}
+
+fn incrby(s: store::Store, key: str, by_text: str) -> Res {
+    $by = parse_int(by_text);
+    ? by.is_err() { return fail(s, "not an integer"); }
+    $kind = store::kind_of(s, key);
+    ? kind != "" && kind != "string" { return fail(s, wrong_type()); }
+    $cur: i64 = 0i64;
+    ? kind == "string" {
+        $v = parse_int(store::get(s, key).unwrap());
+        ? v.is_err() { return fail(s, "value is not an integer"); }
+        cur = v.unwrap();
+    }
+    add_checked(cur, by.unwrap()) => {
+        Result::Ok(n) => {
+            $t = str::format("{}", n);
+            // Keeps the key's expiry.
+            ok(store::put_entry(s, key, "string", t, store::exp_of(s, key)), value(t))
+        },
+        Result::Err(e) => fail(s, e),
+    }
+}
+
+// ---- dispatch ---------------------------------------------------------
+
+@fn run(s: store::Store, op: str, now: i64) -> Res {
+    ? op == "CLEAR" { return ok(store::Store::empty(), "OK\n"); }
+    $f = op.split("\t");
+    ? f.len() < 2 || f[1].byte_len() == 0 { return fail(s, "bad operation"); }
+    $k = f[1];
+    f[0] => {
+        "SET" => f.len() < 3 ? { fail(s, "bad operation") }! {
+            ok(store::put(s, k, op.after("\t").after("\t")), "OK\n")
+        },
+        "DEL" => store::has(s, k) ? { ok(store::delete(s, k), "OK\n") }! { same(s, "OK\n") },
+        "PUT" => persist::decode_entry(s, op.after("\t")) => {
+            Result::Ok(next) => ok(next, "OK\n"),
+            Result::Err(e) => fail(s, e),
+        },
+        "INCRBY" => f.len() != 3 ? { fail(s, "bad operation") }! { incrby(s, k, f[2]) },
+        _ => fail(s, "bad operation"),
+    }
+}

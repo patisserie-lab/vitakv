@@ -167,7 +167,17 @@ Starts `vitakv-server` on a free port (native and interpreter) and checks it
 over raw sockets and through `vitakv-cli`: replies, pipelining, partial
 lines, the 1 MiB line limit, several clients at once, per-connection
 transactions, server-wide snapshots, and recovery from the WAL after
-`kill -9`.
+`kill -9`. `tests/server/types_test.py` covers each data type: replies,
+`ERR wrong type`, transactions, and `kill -9` before and after `COMPACT`.
+
+### Unit tests
+
+```sh
+VITAC=/path/to/vitac tests/unit/run_unit_tests.sh
+```
+
+Runs `tests/unit/*_test.vita` against the modules in `src/` (store, ops,
+persist, WAL records), in the interpreter and natively.
 
 ## vitakv-server
 
@@ -195,6 +205,23 @@ clients' commits made after its `BEGIN`.
 `SNAPSHOT` inside a transaction is refused (`ERR snapshot in transaction`):
 snapshots are server-wide and never contain uncommitted writes.
 
+### Data types (M3)
+
+Values are typed (see PROTOCOL.md, "Data types"); a command for the wrong
+type replies `ERR wrong type`.
+
+| Type | Commands |
+|---|---|
+| string | `SET`, `GET`, `INCR`, `DECR`, `INCRBY`, `DECRBY` |
+| any | `DEL`, `TYPE`, `KEYS`, `COUNT` |
+
+Every write is logged as the key's resulting entry (type, contents and
+absolute expiry time), so replaying the WAL never depends on the clock. In a
+transaction, write commands are re-run at the outermost `COMMIT` on the
+current store, so read-modify-write commands like `INCR` from two
+transactions both count. `COMPACT` and `SAVE` keep types and expiry (file
+format v2 in `src/persist.vita`; plain-string stores still use v1).
+
 ## Project layout
 
 ```text
@@ -206,8 +233,10 @@ src/persist.vita   SAVE and LOAD
 src/wal.vita       write-ahead log, recovery, COMPACT
 src/server.vita    vitakv-server: TCP, poll loop
 src/proto.vita     PROTOCOL.md v1 command handling for the server
+src/ops.vita       typed write operations (shared by writes and transactions)
 src/vitakv_cli.vita vitakv-cli: TCP client
 tests/server/      end-to-end server tests (raw sockets and vitakv-cli)
+tests/unit/        unit tests in vita for the src/ modules
 tests/cases/       input/expected-output test pairs
 tests/fuzz/        random testing against a reference model
 run_tests.sh       runs every case in both modes
