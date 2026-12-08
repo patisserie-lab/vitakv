@@ -59,8 +59,8 @@ here; each entry is a self-contained report so it can be fixed later.
 | VN-021 | missing feature | low | build | No numeric conversion between integer types (`as` casts) | [#21](https://github.com/phosphorus-lab/vita/issues/21) | fixed in 41a15b3 (`T::from`, checked) |
 | VN-022 | missing feature | low | build | No range iteration (`0..n`) | [#22](https://github.com/phosphorus-lab/vita/issues/22) | fixed in 41a15b3 (`* i: a..b`) |
 | VN-023 | missing feature | low | build | Enum variants carry only one payload | [#23](https://github.com/phosphorus-lab/vita/issues/23) | fixed in 41a15b3 |
-| VN-024 | missing feature | high | both | No file append, open handle, readdir or fsync, so a WAL cannot be durable against power loss | not filed (reported to lead) | open on 41a15b3 |
-| VN-025 | missing feature | medium | both | `file::read` terminates on non-UTF-8 content; no byte-level or fallible read | not filed (reported to lead) | open on 41a15b3 |
+| VN-024 | missing feature | high | both | No file append, open handle, readdir or fsync, so a WAL cannot be durable against power loss | [#24](https://github.com/phosphorus-lab/vita/issues/24) (fsync), [#25](https://github.com/phosphorus-lab/vita/issues/25) (append, handles, listing) | open on 41a15b3 |
+| VN-025 | missing feature | medium | both | `file::read` terminates on non-UTF-8 content; no byte-level or fallible read | [#26](https://github.com/phosphorus-lab/vita/issues/26) | open on 41a15b3 |
 
 ## Entries
 
@@ -497,7 +497,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: 41a15b36db27ffeec5bbe2d185a69c14036a0f76
 - Mode: both
 - Found by: Croissant
-- Issue: not filed (lead asked to record only)
+- Issue: fsync: https://github.com/phosphorus-lab/vita/issues/24; append, open handles and directory listing: https://github.com/phosphorus-lab/vita/issues/25 (both enhancement, filed 2026-12-08)
 - Repro: look for any of these in `#stdlib::file` (planets/file/src/lib.vita) and the host services (runtime/bootstrap/host_services.vita). The only writers are `create` (O_EXCL), `write` and `try_write` (temp file + rename). There is no `append`, no way to open a file and keep writing to it, no directory listing, and no `fsync`/`fdatasync`. `replace_impl` writes the temp file and renames it without syncing the file or its directory.
 - Expected: an append-mode handle, `fsync` on a file (and its directory), and a way to list a directory. A write-ahead log needs all three.
 - Actual: none exist. `#stdlib::net`, `sync` and `thread` are fine, so this is only file I/O.
@@ -510,7 +510,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: 41a15b36db27ffeec5bbe2d185a69c14036a0f76
 - Mode: both
 - Found by: Croissant
-- Issue: not filed (lead asked to record only)
+- Issue: https://github.com/phosphorus-lab/vita/issues/26 (enhancement, filed 2026-12-08)
 - Repro:
   ```sh
   printf 'ok\xff' > bad
