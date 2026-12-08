@@ -1,0 +1,63 @@
+// Pure helpers for the wire protocol (PROTOCOL.md). No I/O here, so the
+// client logic can be tested without a server.
+
+#stdlib::string;
+
+// Turn one stdin line into a request line (without the LF).
+// A line that already has a TAB is sent as is (minus a trailing CR).
+// Otherwise words are separated by runs of spaces, like the stdin CLI, and
+// the value of SET is the rest of the line after the key.
+// "" means: send nothing (empty line).
+@fn request(line: str) -> str {
+    $l = line.strip_suffix("\r");
+    l.contains("\t") ? { l }! {
+        $t = l.trim();
+        $verb = t.before(" ");
+        $rest = t.after(" ").trim();
+        verb.upper() == "SET" && rest.byte_len() > 0 ? {
+            $key = rest.before(" ");
+            $value = rest.after(" ").trim();
+            rest.contains(" ") ? { str::format("{}\t{}\t{}", verb, key, value) }! { str::format("{}\t{}", verb, key) }
+        }! {
+            join_words(t)
+        }
+    }
+}
+
+// "a  b c" -> "a\tb\tc"
+fn join_words(text: str) -> str {
+    $out = "";
+    $left = text.trim();
+    * left.byte_len() > 0 {
+        $w = left.contains(" ") ? { left.before(" ") }! { left };
+        out = out.byte_len() == 0 ? { w }! { str::format("{}\t{}", out, w) };
+        left = left.contains(" ") ? { left.after(" ").trim() }! { "" };
+    }
+    out
+}
+
+// The request line for command-line words: VERB ARG... joined by TABs.
+@fn join_args(words: str, word: str) -> str {
+    words.byte_len() == 0 ? { word }! { str::format("{}\t{}", words, word) }
+}
+
+// How many more lines follow a reply line: N for `*N`, else 0.
+// Returns -1 for a malformed list header.
+@fn follows(line: str) -> i64 {
+    line.starts("*") ? {
+        i64::parse(line.slice(1, line.byte_len())) => {
+            Result::Ok(n) => n >= 0 ? { n }! { -1 },
+            Result::Err(_) => -1,
+        }
+    }! { 0 }
+}
+
+@fn is_error(line: str) -> bool { line.starts("ERR") }
+
+// Human output for one reply line, in the stdin CLI's style.
+// `item` is true for the lines that follow a `*N` header.
+@fn show(line: str, item: bool) -> str {
+    line.starts("=") ? { line.slice(1, line.byte_len()) }! {
+        line == "NIL" && !item ? { "(nil)" }! { line }
+    }
+}
