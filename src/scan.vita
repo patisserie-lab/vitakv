@@ -1,0 +1,164 @@
+// M4: key ordering, glob matching and SCAN cursors.
+//
+// Vita strings have no ordering operators and the stdlib has no sort
+// (VITA_NOTES VN-030), so keys are compared byte by byte here and sorted
+// with a bottom-up merge sort.
+//
+// SCAN walks keys in byte order. The cursor is the last key returned
+// (hex-encoded, prefixed `k`), or `0` at the start and at the end. Because
+// the next call continues strictly after that key, a key that exists for the
+// whole scan is returned exactly once and no key is returned twice, however
+// other clients write in between.
+
+#stdlib::bytes;
+#stdlib::string;
+
+// -1, 0 or 1 by unsigned byte order (a prefix sorts first).
+@fn key_cmp(a: str, b: str) -> i32 {
+    $n = a.byte_len();
+    $m = b.byte_len();
+    $i: usize = 0;
+    * i < n && i < m {
+        $x = a.byte_at(i);
+        $y = b.byte_at(i);
+        ? x < y { return -1; }
+        ? x > y { return 1; }
+        i += 1;
+    }
+    n < m ? { -1 }! { n > m ? { 1 }! { 0 } }
+}
+
+// Sorted copy of `keys` (stable bottom-up merge sort).
+@fn sorted(keys: str[]) -> str[] {
+    $n = keys.len();
+    $a = keys;
+    $b = [""; n];
+    $width: usize = 1;
+    * width < n {
+        $lo: usize = 0;
+        * lo < n {
+            $mid = lo + width < n ? { lo + width }! { n };
+            $hi = lo + 2 * width < n ? { lo + 2 * width }! { n };
+            $i = lo;
+            $j = mid;
+            $k = lo;
+            * k < hi {
+                ? i < mid && (j >= hi || key_cmp(a[i], a[j]) <= 0) {
+                    b[k] = a[i];
+                    i += 1;
+                }! {
+                    b[k] = a[j];
+                    j += 1;
+                }
+                k += 1;
+            }
+            lo = hi;
+        }
+        $t = a;
+        a = b;
+        b = t;
+        width = width * 2;
+    }
+    a
+}
+
+// Number of bytes in the UTF-8 character starting at byte i.
+fn char_len(s: str, i: usize) -> usize {
+    $c = s.byte_at(i);
+    c < 128 ? { 1usize }! { c < 224 ? { 2usize }! { c < 240 ? { 3usize }! { 4usize } } }
+}
+
+// Glob match: `*` any run of characters, `?` one character, `\x` the
+// character x literally; everything else matches itself.
+@fn glob(pat: str, s: str) -> bool {
+    $p: usize = 0;
+    $i: usize = 0;
+    $np = pat.byte_len();
+    $ns = s.byte_len();
+    // Backtrack point: position after the last `*` and where it resumed.
+    $star_p: usize = np + 1;
+    $star_i: usize = 0;
+    * i < ns {
+        $adv = false;
+        ? p < np {
+            $c = pat.byte_at(p);
+            ? c == 42 {
+                star_p = p + 1;
+                star_i = i;
+                p += 1;
+                adv = true;
+            }! {
+                ? c == 63 {
+                    i += char_len(s, i);
+                    p += 1;
+                    adv = true;
+                }! {
+                    $lit = c == 92 && p + 1 < np ? { p + 1 }! { p };
+                    ? pat.byte_at(lit) == s.byte_at(i) {
+                        i += 1;
+                        p = lit + 1;
+                        adv = true;
+                    }
+                }
+            }
+        }
+        ? !adv {
+            ? star_p > np { return false; }
+            // Let the last `*` swallow one more character and retry.
+            star_i += char_len(s, star_i);
+            i = star_i;
+            p = star_p;
+        }
+    }
+    * p < np && pat.byte_at(p) == 42 { p += 1; }
+    p == np
+}
+
+// ---- cursors ----------------------------------------------------------
+
+@fn cursor_of(key: str) -> str { str::format("k{}", bytes::Buffer::from_utf8(key).to_hex()) }
+
+// The key a cursor continues after: Ok("") with start = true for `0`.
+@struct After { start: bool, key: str }
+
+@fn parse_cursor(c: str) -> Result<After, str> {
+    ? c == "0" { return Result::Ok(After { start = true, key = "" }); }
+    ? !c.starts("k") || c.byte_len() < 3 { return Result::Err("bad cursor"); }
+    bytes::Buffer::from_hex(c.slice(1, c.byte_len())) => {
+        Result::Ok(b) => b.to_utf8() => {
+            Result::Ok(k) => Result::Ok(After { start = false, key = k }),
+            Result::Err(_) => Result::Err("bad cursor"),
+        },
+        Result::Err(_) => Result::Err("bad cursor"),
+    }
+}
+
+// ---- one SCAN step ----------------------------------------------------
+
+// Filters for one call. `end` is exclusive; "" = unset for start/end/prefix
+// (and has_end tells an empty END apart).
+@struct Query { after: After, match_pat: str, has_match: bool, prefix: str, start: str, end: str, has_end: bool, count: usize }
+
+@struct Page { cursor: str, keys: str[] }
+
+fn wanted(q: Query, k: str) -> bool {
+    ? !q.after.start && key_cmp(k, q.after.key) <= 0 { return false; }
+    ? !k.starts(q.prefix) { return false; }
+    ? key_cmp(k, q.start) < 0 { return false; }
+    ? q.has_end && key_cmp(k, q.end) >= 0 { return false; }
+    ? q.has_match && !glob(q.match_pat, k) { return false; }
+    true
+}
+
+@fn step(all: str[], q: Query) -> Page {
+    $n: usize = 0;
+    * k: all { ? wanted(q, k) { n += 1; } }
+    $hits = [""; n];
+    $w: usize = 0;
+    * k: all { ? wanted(q, k) { hits[w] = k; w += 1; } }
+    $s = sorted(hits);
+    $m = n < q.count ? { n }! { q.count };
+    $page = [""; m];
+    * i: 0usize..m { page[i] = s[i]; }
+    Page { cursor = n > m ? { cursor_of(page[m - 1]) }! { "0" }, keys = page }
+}
