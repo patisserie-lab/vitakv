@@ -5,27 +5,30 @@
 //   BEGIN | COMMIT | ROLLBACK | DEPTH
 //   SAVE path | LOAD path | COMPACT | QUIT
 //
-//   vitakv [--data DIR]
+//   vitakv [--data DIR] [--wal-backend=vita|walio]
 //
 // With --data, every write is recorded in a write-ahead log in DIR before
 // OK is printed, and the log is replayed on startup (see wal.vita).
+// --wal-backend=walio fsyncs through native/walio.c (VN-024); it needs
+// a walio build (native/README.md). The default build is pure vita.
 
 #stdlib::io;
 #stdlib::process;
 #cli;
 #db;
 #wal;
+#walback;
 
-@struct Opts { data: str }
+@struct Opts { data: str, walio: bool }
 
 fn usage(msg: str) -> Opts {
-    process::error(str::format("vitakv: {}\nusage: vitakv [--data DIR]", msg));
+    process::error(str::format("vitakv: {}\nusage: vitakv [--data DIR] [--wal-backend=vita|walio]", msg));
     process::exit(2);
-    Opts { data = "" }
+    Opts { data = "", walio = false }
 }
 
 fn parse_args() -> Opts {
-    $o = Opts { data = "" };
+    $o = Opts { data = "", walio = false };
     $i: i32 = 1;
     $n = process::argc();
     * i < n {
@@ -35,7 +38,14 @@ fn parse_args() -> Opts {
             o.data = process::arg(i + 1);
             i += 1;
         }! {
-            return usage(str::format("unknown argument {}", a));
+            ? a == "--wal-backend=walio" {
+                ? !walback::available() { return usage("--wal-backend=walio needs a walio build (native/README.md)"); }
+                o.walio = true;
+            }
+            ? a == "--wal-backend=vita" { o.walio = false; }
+            ? a != "--wal-backend=walio" && a != "--wal-backend=vita" {
+                return usage(str::format("unknown argument {}", a));
+            }
         }
         i += 1;
     }
@@ -62,7 +72,7 @@ fn main() {
     $d = db::Db::new();
     $w = wal::Wal::off();
     ? opts.data.byte_len() > 0 {
-        $o = wal::open(opts.data);
+        $o = wal::open(opts.data, opts.walio);
         w = o.wal;
         d = db::with_store(d, o.store);
     }

@@ -21,12 +21,15 @@
 #stdlib::string;
 #persist;
 #store;
+#walback;
 
-@struct Wal { dir: str, on: bool, base: usize, next: usize }
+// `walio` selects native/walio.c (fsync) instead of file::try_write; it
+// is only available in a walio build (see native/README.md). Default: pure vita.
+@struct Wal { dir: str, on: bool, base: usize, next: usize, walio: bool }
 
 impl Wal {
     // A disabled log: vitakv without --data.
-    @fn off() -> Wal { .{ dir = "", on = false, base = 0, next = 1 } }
+    @fn off() -> Wal { .{ dir = "", on = false, base = 0, next = 1, walio = false } }
 }
 
 // ---- encoding ---------------------------------------------------------
@@ -117,15 +120,19 @@ fn check_body(len_text: str, sum_text: str, body: str) -> Result<str, str> {
 
 // ---- writing ----------------------------------------------------------
 
+// All-or-nothing write of a whole file through the selected backend.
+fn put(w: Wal, path: str, text: str) -> bool {
+    w.walio ? { walback::write(path, text) }! { file::try_write(path, text).is_ok() }
+}
+
 // Writes one record. The caller replies OK only after this returns Ok.
 @fn append(w: Wal, payload: str) -> Result<Wal, str> {
     ? !w.on { return Result::Ok(w); }
-    file::try_write(seg_path(w, w.next), frame(payload)) => {
-        Result::Ok(_) => {
-            w.next = w.next + 1;
-            Result::Ok(w)
-        },
-        Result::Err(_) => Result::Err("cannot write log"),
+    put(w, seg_path(w, w.next), frame(payload)) ? {
+        w.next = w.next + 1;
+        Result::Ok(w)
+    }! {
+        Result::Err("cannot write log")
     }
 }
 
@@ -137,9 +144,15 @@ fn check_body(len_text: str, sum_text: str, body: str) -> Result<str, str> {
     $base = w.next - 1;
     $h = hex_of(persist::encode(s));
     $text = str::format("VKS1 {} {} {}\n{}", base, h.byte_len(), adler32(h), h);
-    ? file::try_write(snap_path(w), text).is_err() { return Result::Err("cannot write snapshot"); }
+    ? !put(w, snap_path(w), text) { return Result::Err("cannot write snapshot"); }
     * i: (w.base + 1)..(base + 1) {
         file::remove_file(seg_path(w, i));
+    }
+    // walio stages writes in `<path>.walio-tmp`; a crash before the rename
+    // can leave one behind for the next segment or the snapshot.
+    ? w.walio {
+        file::remove_file(str::format("{}.walio-tmp", seg_path(w, w.next)));
+        file::remove_file(str::format("{}.walio-tmp", snap_path(w)));
     }
     w.base = base;
     Result::Ok(w)
@@ -170,9 +183,9 @@ fn read_snapshot(w: Wal) -> Opened {
 }
 
 // Opens (creating if needed) the data dir and replays it.
-@fn open(dir: str) -> Opened {
+@fn open(dir: str, walio: bool) -> Opened {
     file::ensure_dir(dir);
-    $w = Wal { dir = dir, on = true, base = 0, next = 1 };
+    $w = Wal { dir = dir, on = true, base = 0, next = 1, walio = walio };
     $o = file::is_file(snap_path(w)) ? { read_snapshot(w) }! {
         Opened { wal = w, store = store::Store::empty(), replayed = 0 }
     };

@@ -1,0 +1,16 @@
+// walio WAL backend hook: copied over src/walback.vita in a walio build.
+// Needs `--c-lib libwalio.so` (built from native/walio.c) in both modes.
+#stdlib::c;
+#stdlib::process;
+#stdlib::string;
+
+@fn available() -> bool { true }
+
+// true when the file now holds `text`. "ok nosync" (renamed but the
+// directory sync failed) is still success: the file is there and will be
+// replayed, so the caller must count it. We only warn.
+@fn write(path: str, text: str) -> bool {
+    $r = c::text("wal_write", str::format("{}\t{}", path, text));
+    ? r.starts("ok nosync") { process::error(str::format("vitakv: warning: {} written but not synced ({})", path, r.after("ok nosync "))); }
+    r.starts("ok")
+}
