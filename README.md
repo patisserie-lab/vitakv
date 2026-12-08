@@ -182,12 +182,16 @@ from one thread with `net::poll_many` and non-blocking reads and writes.
 With `--data` it replays the WAL at startup and logs every committed write
 before sending `OK`.
 
-Transactions belong to one connection. A connection inside a transaction
-works on its own copy of the store taken at its outermost `BEGIN`, so other
-clients don't see its uncommitted writes. Limitation until M4: when that
-outermost `COMMIT` succeeds, the copy replaces the committed store, so
-commits made by other connections after its `BEGIN` are lost. Avoid
-overlapping transactions from different clients until then.
+Transactions belong to one connection. Inside one, reads see the store as of
+the outermost `BEGIN` plus the transaction's own writes, and other clients
+don't see its uncommitted writes. The transaction records its writes as an
+ordered write-set; the outermost `COMMIT` applies that write-set onto the
+*current* committed store (and, with `--data`, logs it as one WAL record
+before replying `OK`), so overlapping transactions never lose each other's
+commits. If two write the same key, the last to commit wins. A nested
+`ROLLBACK` drops only the writes since its `BEGIN`. Until M4 there is no
+snapshot isolation or conflict detection: a transaction doesn't see other
+clients' commits made after its `BEGIN`.
 
 ## Project layout
 
