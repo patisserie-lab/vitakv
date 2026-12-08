@@ -216,8 +216,11 @@ type replies `ERR wrong type`.
 | list | `LPUSH`, `RPUSH`, `LPOP`, `RPOP`, `LLEN`, `LRANGE` |
 | hash | `HSET`, `HGET`, `HDEL`, `HGETALL`, `HLEN` |
 | set | `SADD`, `SREM`, `SISMEMBER`, `SMEMBERS`, `SCARD` |
+| expiry (any key) | `EXPIRE`, `PEXPIRE`, `TTL`, `PTTL`, `PERSIST` |
 | any | `DEL`, `TYPE`, `KEYS`, `COUNT` |
 
+Expiry is lazy (every request first drops expired keys) plus a sweep about
+once a second; deadlines are absolute, so they hold across restarts.
 Every write is logged as the key's resulting entry (type, contents and
 absolute expiry time), so replaying the WAL never depends on the clock. In a
 transaction, write commands are re-run at the outermost `COMMIT` on the

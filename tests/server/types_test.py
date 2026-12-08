@@ -298,7 +298,106 @@ def test_sets(args):
     c.close()
     srv.stop()
 
-SECTIONS = {"incr": test_incr, "lists": test_lists, "hashes": test_hashes, "sets": test_sets}
+# ---- TTL (#30) -------------------------------------------------------------
+
+def pttl(c, k):
+    return int(c.cmd(f"PTTL\t{k}")[1:])
+
+def test_ttl(args):
+    data = tempfile.mkdtemp(prefix="vkv-types-ttl-")
+    srv = Server(args.server, data)
+    a, b = Conn(srv.port), Conn(srv.port)
+    a.cmd("SET\tk\tv")
+    check("ttl no expiry", a.cmd("TTL\tk"), "=-1\n")
+    check("pttl no expiry", a.cmd("PTTL\tk"), "=-1\n")
+    check("ttl missing", a.cmd("TTL\tnope"), "=-2\n")
+    check("expire", a.cmd("EXPIRE\tk\t100"), "=1\n")
+    check("ttl", a.cmd("TTL\tk"), "=100\n")
+    p = pttl(a, "k")
+    check("pttl in range", 95000 < p <= 100000, True)
+    check("expire missing", a.cmd("EXPIRE\tnope\t10"), "=0\n")
+    check("persist", a.cmd("PERSIST\tk"), "=1\n")
+    check("persist again", a.cmd("PERSIST\tk"), "=0\n")
+    check("persist missing", a.cmd("PERSIST\tnope"), "=0\n")
+    check("ttl after persist", a.cmd("TTL\tk"), "=-1\n")
+    check("expire 0 deletes", a.cmd("EXPIRE\tk\t0"), "=1\n")
+    check("expire 0: gone", a.cmd("GET\tk"), "NIL\n")
+    a.cmd("SET\tk\tv")
+    check("expire -5 deletes", a.cmd("PEXPIRE\tk\t-5"), "=1\n")
+    check("negative: gone", a.cmd("TYPE\tk"), "=none\n")
+    check("expire bad", a.cmd("EXPIRE\tk\tsoon"), "ERR not an integer\n")
+    check("expire too far", a.cmd("SET\tk\tv") and a.cmd("EXPIRE\tk\t9223372036854775807"), "ERR invalid expire time\n")
+    check("too far: unchanged", a.cmd("TTL\tk"), "=-1\n")
+    check("expire usage", a.cmd("EXPIRE\tk"), "ERR usage: EXPIRE key seconds\n")
+    check("pttl usage", a.cmd("PTTL"), "ERR usage: PTTL key\n")
+
+    # Lazy expiry, every type; SET drops the expiry, INCR/pushes keep it.
+    a.cmd("SET\tes\tv"); a.cmd("RPUSH\tel\tx"); a.cmd("HSET\teh\tf\tv"); a.cmd("SADD\tez\tm")
+    a.cmd("SET\tkeep\t1"); a.cmd("PEXPIRE\tkeep\t300"); a.cmd("SET\tkeep\t2")
+    a.cmd("SET\tcnt\t1"); a.cmd("PEXPIRE\tcnt\t300"); a.cmd("INCR\tcnt")
+    a.cmd("RPUSH\tpl\ta"); a.cmd("PEXPIRE\tpl\t300"); a.cmd("RPUSH\tpl\tb")
+    for k in ["es", "el", "eh", "ez"]:
+        check(f"pexpire {k}", a.cmd(f"PEXPIRE\t{k}\t300"), "=1\n")
+    check("before expiry: count", b.cmd("COUNT"), "=8\n")
+    check("set dropped expiry", a.cmd("TTL\tkeep"), "=-1\n")
+    check("incr kept expiry", 0 < pttl(a, "cnt") <= 300, True)
+    check("push kept expiry", 0 < pttl(a, "pl") <= 300, True)
+    time.sleep(0.6)
+    for k, read in [("es", "GET\tes"), ("el", "LRANGE\tel\t0\t-1"), ("eh", "HGETALL\teh"), ("ez", "SMEMBERS\tez")]:
+        check(f"expired {k}", b.cmd(read), "*0\n" if read.startswith(("L", "H", "S")) else "NIL\n")
+        check(f"expired {k}: type none", b.cmd(f"TYPE\t{k}"), "=none\n")
+    check("expired: count (incr/push kept the deadline)", b.cmd("COUNT"), "=2\n")
+    check("expired: keys", sorted(b.cmd("KEYS").split("\n")[1:-1]), ["=k", "=keep"])
+    check("expired: incr starts over", a.cmd("INCR\tcnt"), "=1\n")
+    check("expired: info keys", [l for l in b.cmd("INFO").split("\n") if l.startswith("=keys")], ["=keys\t3"])
+
+    # Transactions: the deadline is fixed when EXPIRE runs, applied at COMMIT.
+    a.cmd("SET\ttx\tv")
+    a.cmd("BEGIN")
+    check("txn expire", a.cmd("EXPIRE\ttx\t50"), "=1\n")
+    check("txn: private ttl", a.cmd("TTL\ttx"), "=50\n")
+    check("txn: others see none", b.cmd("TTL\ttx"), "=-1\n")
+    a.cmd("COMMIT")
+    check("txn: committed ttl", b.cmd("TTL\ttx"), "=50\n")
+    a.cmd("BEGIN"); a.cmd("PERSIST\ttx"); a.cmd("BEGIN"); a.cmd("EXPIRE\ttx\t1"); a.cmd("ROLLBACK"); a.cmd("COMMIT")
+    check("txn: nested rollback", b.cmd("TTL\ttx"), "=-1\n")
+    a.cmd("BEGIN"); a.cmd("EXPIRE\ttx\t70"); b.cmd("DEL\ttx")
+    check("txn: expire on deleted key commits", a.cmd("COMMIT"), "OK\n")
+    check("txn: key stays deleted", b.cmd("TYPE\ttx"), "=none\n")
+
+    # Durability: deadlines are absolute, so they survive a restart unchanged
+    # (the clock keeps running) and keys expire while the server is down.
+    a.cmd("SET\tds\tv"); a.cmd("RPUSH\tdl\tx\ty"); a.cmd("HSET\tdh\tf\tv"); a.cmd("SADD\tdz\tm\tn")
+    for k in ["ds", "dl", "dh", "dz"]:
+        a.cmd(f"EXPIRE\t{k}\t3600")
+    a.cmd("SET\tshort\tv"); a.cmd("PEXPIRE\tshort\t1500")
+    a.cmd("RPUSH\tshortl\tv"); a.cmd("PEXPIRE\tshortl\t1500")
+    before = {k: pttl(a, k) for k in ["ds", "dl", "dh", "dz"]}
+    a.close(); b.close()
+    srv.stop(kill=True)
+    srv = Server(args.server, data)
+    c = Conn(srv.port)
+    for k, p in before.items():
+        q = pttl(c, k)
+        check(f"ttl survives kill -9: {k}", p - 10000 < q <= p, True)
+    check("types survive with ttl", c.cmd("LRANGE\tdl\t0\t-1"), "*2\n=x\n=y\n")
+    c.cmd("COMPACT")
+    c.close()
+    srv.stop(kill=True)
+    time.sleep(1.6)
+    srv = Server(args.server, data)
+    c = Conn(srv.port)
+    check("short expired while down", c.cmd("GET\tshort"), "NIL\n")
+    check("short list expired while down", c.cmd("TYPE\tshortl"), "=none\n")
+    for k, p in before.items():
+        q = pttl(c, k)
+        check(f"ttl survives COMPACT + kill -9: {k}", p - 15000 < q <= p, True)
+    check("set in snapshot kept", c.cmd("SMEMBERS\tdz"), "*2\n=m\n=n\n")
+    c.close()
+    srv = durability("ttl", args, srv, data, ttl=True)
+    srv.stop()
+
+SECTIONS = {"incr": test_incr, "lists": test_lists, "hashes": test_hashes, "sets": test_sets, "ttl": test_ttl}
 
 def main():
     ap = argparse.ArgumentParser()
