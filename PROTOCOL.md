@@ -80,6 +80,27 @@ says otherwise.
 | `COUNT` | `=N`, the number of keys | |
 | `KEYS` | `*N` then one `=key` line per key | |
 | `TYPE key` | `=string`, `=list`, `=hash`, `=set`, or `=none` when absent | |
+| `SCAN cursor [MATCH pattern] [PREFIX p] [START key] [END key] [COUNT n]` | `*N` then `=next-cursor` and up to `COUNT` `=key` lines (see below) | `ERR bad cursor`, `ERR COUNT must be 1..10000`, `ERR usage: ...` |
+
+### SCAN
+
+`SCAN` returns keys in byte order, a page at a time. Start with cursor `0`.
+The first item of every reply is the cursor for the next call; it is `0`
+when there are no more keys. Cursors are opaque text (today `k` plus the
+last returned key in hex) and stay valid across restarts.
+
+Options, in any order, each followed by its value: `MATCH` keeps keys that
+match a glob (`*` any run of characters, `?` one character, `\` makes the
+next character literal), `PREFIX` keeps keys that start with the value,
+`START` (inclusive) and `END` (exclusive) bound the key range, and `COUNT`
+is the most keys one reply returns (default 10). Use the same options for
+every call of one scan.
+
+Each call continues strictly after the previous page's last key. So while
+other clients write, a key that exists for the whole scan is returned
+exactly once, no key is returned twice, and keys added or deleted during
+the scan may or may not appear. Inside a transaction `SCAN` reads the
+transaction's view.
 
 ### Data types
 

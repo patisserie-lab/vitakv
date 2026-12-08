@@ -31,6 +31,7 @@
 #db;
 #ops;
 #persist;
+#scan;
 #store;
 #wal;
 
@@ -346,6 +347,44 @@ fn do_persist(c: Conn, sh: Shared, f: str[]) -> Out {
     write(c, sh, op_line("PERSIST", f))
 }
 
+// SCAN cursor [MATCH pattern] [PREFIX p] [START k] [END k] [COUNT n]
+// (scan.vita). Replies `*N+1`: the next cursor, then up to COUNT keys in
+// byte order.
+fn do_scan(c: Conn, sh: Shared, f: str[]) -> Out {
+    $u = "SCAN cursor [MATCH pattern] [PREFIX p] [START key] [END key] [COUNT n]";
+    ? f.len() < 2 || f.len() % 2 != 0 { return usage(c, sh, u); }
+    $after = scan::parse_cursor(f[1]);
+    ? after.is_err() { return out(c, sh, err("bad cursor")); }
+    $q = scan::Query { after = after.unwrap(), match_pat = "", has_match = false, prefix = "", start = "",
+                       end = "", has_end = false, count = 10 };
+    $i: usize = 2;
+    * i < f.len() {
+        $opt = f[i].upper();
+        $v = f[i + 1];
+        opt => {
+            "MATCH" => { q.match_pat = v; q.has_match = true; },
+            "PREFIX" => { q.prefix = v; },
+            "START" => { q.start = v; },
+            "END" => { q.end = v; q.has_end = true; },
+            "COUNT" => {
+                $n = ops::parse_int(v);
+                ? n.is_err() || n.unwrap() < 1i64 || n.unwrap() > 10000i64 { return out(c, sh, err("COUNT must be 1..10000")); }
+                q.count = usize::from(n.unwrap());
+            },
+            _ => { return usage(c, sh, u); },
+        };
+        i += 2;
+    }
+    $st = view(c, sh);
+    $n = store::size(st);
+    $keys = [""; n];
+    * j: 0usize..n { keys[j] = store::key_at(st, j); }
+    $page = scan::step(keys, q);
+    $r = str::format("*{}\n={}\n", page.keys.len() + 1, page.cursor);
+    * k: page.keys { r = str::format("{}={}\n", r, k); }
+    out(c, sh, r)
+}
+
 // INCR k | DECR k | INCRBY k n | DECRBY k n
 fn do_incr(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
     $by = verb == "INCR" || verb == "DECR";
@@ -628,6 +667,7 @@ fn do_info(c: Conn, sh: Shared, clients: usize) -> Out {
         "PERSIST" => do_persist(c, sh, f),
         "COUNT" => out(c, sh, value(str::format("{}", store::size(view(c, sh))))),
         "KEYS" => do_keys(c, sh),
+        "SCAN" => do_scan(c, sh, f),
         "SNAPSHOT" => do_snapshot(c, sh),
         "SGET" => do_sget(c, sh, f),
         "RESTORE" => do_restore(c, sh, f),
