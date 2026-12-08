@@ -20,10 +20,17 @@ at build time by swapping the `walback` planet:
     vitac --c-lib ./libwalio.so build-walio/main.vita -o vitakv
     ./vitakv --data DIR --wal-backend=walio
 
-A pure build rejects `--wal-backend=walio` with exit 2.
+The server takes the same flag; build it the same way from
+`build-walio/server.vita`:
+
+    vitac --c-lib ./libwalio.so build-walio/server.vita -o vitakv-server
+    ./vitakv-server --data DIR --wal-backend=walio
+
+A pure build of either rejects `--wal-backend=walio` with exit 2.
 
 Tests: `WALIO=1 ./run_tests.sh` does all of that and adds
-`--wal-backend=walio` to every case that uses `--data`.
+`--wal-backend=walio` to every case that uses `--data`;
+`WALIO=1 tests/server/run_server_tests.sh` runs the server e2e suite with it.
 
 Replies: `err` means the file was not changed. If the rename worked but the
 directory fsync failed, walio replies `ok nosync <reason>`: the record is

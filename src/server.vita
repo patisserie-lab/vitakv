@@ -1,6 +1,6 @@
 // vitakv-server: vitakv over TCP (PROTOCOL.md v1), M2.
 //
-//   vitakv-server [--host H] [--port P] [--data DIR]
+//   vitakv-server [--host H] [--port P] [--data DIR] [--wal-backend=vita|walio]
 //
 // Default listen address 127.0.0.1:7379. One thread, poll-based: the
 // listener and every client are polled with net::poll_many; reads and writes
@@ -8,6 +8,8 @@
 // Each connection has its own input buffer, output buffer and transaction
 // state (proto.vita). With --data the WAL from M1 is replayed at startup and
 // every committed write is logged before its OK is sent.
+// --wal-backend=walio fsyncs through native/walio.c (VN-024); it needs a
+// walio build (native/README.md), like vitakv.
 
 #stdlib::bytes;
 #stdlib::net;
@@ -17,17 +19,18 @@
 #proto;
 #store;
 #wal;
+#walback;
 
-@struct Opts { host: str, port: i64, data: str }
+@struct Opts { host: str, port: i64, data: str, walio: bool }
 
 fn usage(msg: str) -> Opts {
-    process::error(str::format("vitakv-server: {}\nusage: vitakv-server [--host H] [--port P] [--data DIR]", msg));
+    process::error(str::format("vitakv-server: {}\nusage: vitakv-server [--host H] [--port P] [--data DIR] [--wal-backend=vita|walio]", msg));
     process::exit(2);
-    Opts { host = "", port = 0, data = "" }
+    Opts { host = "", port = 0, data = "", walio = false }
 }
 
 fn parse_args() -> Opts {
-    $o = Opts { host = "127.0.0.1", port = 7379, data = "" };
+    $o = Opts { host = "127.0.0.1", port = 7379, data = "", walio = false };
     $i: i32 = 1;
     $n = process::argc();
     * i < n {
@@ -48,7 +51,14 @@ fn parse_args() -> Opts {
             }
             i += 1;
         }! {
-            return usage(str::format("unknown argument {}", a));
+            a => {
+                "--wal-backend=walio" => {
+                    ? !walback::available() { return usage("--wal-backend=walio needs a walio build (native/README.md)"); }
+                    o.walio = true;
+                },
+                "--wal-backend=vita" => { o.walio = false; },
+                _ => { return usage(str::format("unknown argument {}", a)); },
+            };
         }
         i += 1;
     }
@@ -201,7 +211,7 @@ fn main() {
     $wal = wal::Wal::off();
     $store = store::Store::empty();
     ? o.data.byte_len() > 0 {
-        $op = wal::open(o.data, false);
+        $op = wal::open(o.data, o.walio);
         wal = op.wal;
         store = op.store;
     }

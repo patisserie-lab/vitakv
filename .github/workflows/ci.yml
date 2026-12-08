@@ -164,6 +164,11 @@ jobs:
           chmod +x vitac-bin/vitac
           WALIO=1 VITAC="$PWD/vitac-bin/vitac" ./run_tests.sh
 
+      - name: Server e2e with walio (WALIO=1)
+        env:
+          OPT: ${{ matrix.opt }}
+        run: WALIO=1 VITAC="$PWD/vitac-bin/vitac" bash tests/server/run_server_tests.sh
+
       - name: Directory fsync failure (tests/walio/dirsync.sh)
         env:
           OPT: ${{ matrix.opt }}

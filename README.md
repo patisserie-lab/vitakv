@@ -173,7 +173,7 @@ transactions, server-wide snapshots, and recovery from the WAL after
 
 ```sh
 vitac src/server.vita -o vitakv-server
-./vitakv-server [--host H] [--port P] [--data DIR]    # default 127.0.0.1:7379
+./vitakv-server [--host H] [--port P] [--data DIR] [--wal-backend=vita|walio]    # default 127.0.0.1:7379
 vitakv-cli --port 7379 PING
 ```
 
