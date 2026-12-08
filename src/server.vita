@@ -180,7 +180,18 @@ fn read_client(c: Client, sh: proto::Shared, clients: usize) -> Handled {
             net::TcpAttempt::WouldBlock => {},
             net::TcpAttempt::Ready(b) => {
                 ? b.len() == 0 { c = drop_client(c); }! {
-                    c.input = c.input.concat(b.freeze());
+                    $chunk = b.freeze();
+                    c.input = c.input.concat(chunk);
+                    // Only a chunk with a newline can complete a line, so a
+                    // long line is not rescanned after every chunk (that was
+                    // quadratic, and slow in the interpreter).
+                    ? chunk.find(bytes::Bytes::from_utf8("\n")).is_err() {
+                        ? c.input.len() > 1048576 {
+                            c = queue(c, "ERR line too long\n");
+                            c.close_after_write = true;
+                        }
+                        return Handled { client = c, shared = sh };
+                    }
                 }
             },
         },
