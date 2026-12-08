@@ -12,7 +12,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Exit status 70 = vita runtime failure, 2 = compile error.
 - Categories: crash | wrong result | confusing error | slow.
 - Entries are numbered VN-001, VN-002, ... Never renumber; add new ones at the end.
-- Upstream issues were filed on [phosphorus-lab/vita](https://github.com/phosphorus-lab/vita) against `b3689b5` on 2026-12-07 (Asia/Bangkok). Links are in the index and in each entry. VN-012 was not filed: it is documented behaviour.
+- Upstream issues were filed on [phosphorus-lab/vita](https://github.com/phosphorus-lab/vita) against `b3689b5` on 2026-12-07 (Asia/Bangkok). Links are in the index and in each entry. On 2026-12-08 (Asia/Bangkok), after those issues were closed, we filed follow-ups #17–#23 on 751d908: VN-012 (value semantics for maps), the debug-vs-release interpreter stack difference (VN-018), the interpreter speed gap (VN-019), and four feature requests (VN-020–VN-023).
 
 ## Template (copy for a new entry)
 
@@ -45,12 +45,18 @@ here; each entry is a self-contained report so it can be fixed later.
 | VN-009 | confusing error | low | build | `as` casts and `a..b` loop ranges give bare "expected ';'" / "expected '{'" | [#9](https://github.com/phosphorus-lab/vita/issues/9) | fixed in 751d908 (clearer diagnostic; still unsupported) |
 | VN-010 | slow | medium | vitac run | Default interpreter fuel runs out after ~100-300 commands; interpreter is far slower than native | [#10](https://github.com/phosphorus-lab/vita/issues/10) | fixed in 751d908 (no practical default fuel limit) |
 | VN-011 | wrong result | low | native vs run | stdout/stderr interleaving differs between interpreter and native | [#11](https://github.com/phosphorus-lab/vita/issues/11) | fixed in 751d908 |
-| VN-012 | wrong result | low | both | stdlib `HashMap` mutations leak through `$snap = map` (documented, but surprising) | not filed (documented) | still reproduces on 751d908 (documented aliasing) |
+| VN-012 | wrong result | low | both | stdlib `HashMap` mutations leak through `$snap = map` (documented, but surprising) | [#17](https://github.com/phosphorus-lab/vita/issues/17) | still reproduces on 751d908 (documented aliasing); COW requested in #17 |
 | VN-013 | confusing error | low | build | Float literal defaults to f32, so `1.0e300` is "invalid f32 literal" | [#12](https://github.com/phosphorus-lab/vita/issues/12) | fixed in 751d908 (clearer diagnostic; still defaults to f32) |
 | VN-014 | confusing error | low | build | README never states the minimum Rust version; Rust 1.85 fails with 70 errors | [#13](https://github.com/phosphorus-lab/vita/issues/13) | fixed in 751d908 |
 | VN-015 | crash | medium | both | `file::write` on a bad path terminates the program (exit 1), with no way to catch it | [#14](https://github.com/phosphorus-lab/vita/issues/14) | fixed in 751d908 (`file::try_write`) |
 | VN-016 | wrong result | medium | both | `file::write` silently overwrites a read-only file | [#15](https://github.com/phosphorus-lab/vita/issues/15) | fixed in 751d908 |
 | VN-017 | wrong result | low | both | files created by `file::write` get mode 0600, ignoring umask | [#16](https://github.com/phosphorus-lab/vita/issues/16) | fixed in 751d908 |
+| VN-018 | crash | low | vitac run | Debug-built `vitac` hits the interpreter stack limit much earlier than release-built `vitac` | [#18](https://github.com/phosphorus-lab/vita/issues/18) | open; reproduces on 751d908 |
+| VN-019 | slow | low | vitac run | Interpreter is about 5x slower than native `-O2` (VN-010 follow-up) | [#19](https://github.com/phosphorus-lab/vita/issues/19) | open; enhancement |
+| VN-020 | missing feature | low | build | No `Result.is_ok` / `is_err` / `unwrap_or` | [#20](https://github.com/phosphorus-lab/vita/issues/20) | open; enhancement |
+| VN-021 | missing feature | low | build | No numeric conversion between integer types (`as` casts) | [#21](https://github.com/phosphorus-lab/vita/issues/21) | open; enhancement |
+| VN-022 | missing feature | low | build | No range iteration (`0..n`) | [#22](https://github.com/phosphorus-lab/vita/issues/22) | open; enhancement |
+| VN-023 | missing feature | low | build | Enum variants carry only one payload | [#23](https://github.com/phosphorus-lab/vita/issues/23) | open; enhancement |
 
 ## Entries
 
@@ -122,6 +128,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Actual (on b3689b5): with the debug-built `vitac` (`cargo build`), depth 30 works and depth 60 fails: `vita: interpreter stack limit reached at 5:57`. With the `--release` `vitac`, 200 works and 400 fails. The limit depends on how vitac itself was built. README only says the limit "depends on the stack size and the work retained by each caller". vitakv hit it with ~30 snapshots (`find_snap` at db.vita line 107).
 - Status: fixed in 751d908 for a release-built `vitac`: the original repro prints `20` then `1000`, and the README now says the CLI interpreter reserves 128 MiB of stack. A debug-built `vitac` handles depth 400 (was failing at 60) but still stops at depth 1000 with `vita: interpreter stack limit reached at r.vita:5:57` (exit 2).
 - Workaround: still useful: loop instead of recursing (vitakv's `db.vita` does), so a long snapshot or transaction chain cannot depend on the debug-vs-release stack difference.
+- Follow-up: the debug-vs-release difference is tracked in VN-018 and [#18](https://github.com/phosphorus-lab/vita/issues/18).
 
 ### VN-004: Deep recursion segfaults silently and loses buffered stdout
 - Category: crash
@@ -270,6 +277,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Actual (on b3689b5): `vita: interpreter fuel exhausted at 53:23 (execution limit, not a language failure)`. 100 SETs pass, 300 fail (release-built vitac; fuel counts steps so the build does not matter). `--fuel 100000000000` removes the limit but then 2000 SETs + snapshot + 2000 SETs take 3.4 s (release vitac) / 13.9 s (debug vitac) vs 0.45 s native -O2 (O(n^2) store, so it is a small workload).
 - Status: fixed in 751d908. Default `vitac run` has no practical step limit (`fuel = u64::MAX`; `--fuel N` is opt-in). 300 SETs succeed without `--fuel` (release vitac ~0.08 s, debug ~0.29 s). 2000 SETs + snapshot + 2000 SETs also succeed without `--fuel` (release ~9.6 s vs native `-O2` ~2.0 s on this machine). The interpreter is still slower than native; that is no longer caused by a default fuel cap.
 - Workaround: no longer required for ordinary runs. `--fuel N` still bounds execution if you want a limit (`FUEL=...` in the test runner).
+- Follow-up: the interpreter speed gap is tracked in VN-019 and [#19](https://github.com/phosphorus-lab/vita/issues/19).
 
 ### VN-011: stdout/stderr interleaving differs between interpreter and native
 - Category: wrong result
@@ -299,7 +307,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: b3689b58780bb8aa291dd86795dafab6b117c16d
 - Mode: both (all three modes agree)
 - Found by: Croissant
-- Issue: not filed — documented in the README: "Stack, queue, map and set updates are visible through aliases." Reconfirmed at this commit; docs are clear.
+- Issue: [#17](https://github.com/phosphorus-lab/vita/issues/17) (filed 2026-12-08 as a request for copy-on-write value semantics). Earlier not filed, because the README documents it: "Stack, queue, map and set updates are visible through aliases."
 - Repro:
   ```vita
   #stdlib::io;
@@ -315,7 +323,7 @@ here; each entry is a self-contained report so it can be fixed later.
   ```
 - Expected (from the language's `$b = a; b += 1;` rule): `1`; `snap` should not change.
 - Actual (on b3689b5): `2`, and `snap.get("a")` is `2`. So the collections do not follow shared-binding copy-on-write. That is why vitakv's store is arrays-in-a-struct instead of `HashMap`.
-- Status: still reproduces on 751d908: `snap.len()` is `2` and `snap.get("a")` is `2` in the interpreter and native `-O0`/`-O2`. Still documented behaviour; not filed.
+- Status: still reproduces on 751d908: `snap.len()` is `2` and `snap.get("a")` is `2` in the interpreter and native `-O0`/`-O2`. Documented behaviour; we asked for copy-on-write in [#17](https://github.com/phosphorus-lab/vita/issues/17).
 
 ### VN-013: Float literal defaults to f32, so `1.0e300` is "invalid f32 literal"
 - Category: confusing error
@@ -400,13 +408,86 @@ here; each entry is a self-contained report so it can be fixed later.
 - Actual (on b3689b5): `-rw-------`. Probably the temp file's 0600 mode is kept after rename. A vitakv `SAVE` file cannot be read by another user or a service account.
 - Status: fixed in 751d908. With `umask 0022`, new files are mode `644`; with `umask 0027`, mode `640`. Same in the interpreter and native `-O0`/`-O2`.
 
+### VN-018: Debug-built `vitac` hits the interpreter stack limit much earlier than release-built `vitac`
+- Category: crash
+- Severity: low
+- Vita commit: 751d90853d8e10c308247ac5c4a56dcc907f890d
+- Mode: vitac run
+- Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/18 (follow-up to #3 / VN-003)
+- Repro: the VN-003 chain program, with `main` printing `depth(build(N))` for different `N`.
+  ```sh
+  cargo build -p vitac            # debug
+  cargo build -p vitac --release
+  ./target/debug/vitac run r.vita
+  ./target/release/vitac run r.vita
+  ```
+- Expected: the same recursion depth on both builds, or a flag to set the interpreter stack size.
+- Actual (on 751d908, `ulimit -s` 8192 KiB): debug-built `vitac` succeeds at depth 545 and fails at 550 with `vita: interpreter stack limit reached at r.vita:5:57` (exit 2). Release-built `vitac` succeeds at depth 4000 and fails between 4000 and 4300. The CLI reserves a 128 MiB interpreter stack, but the usable depth still depends on how `vitac` was built.
+- Workaround: loops instead of recursion (`db.vita`).
+
+### VN-019: Interpreter is about 5x slower than native `-O2` (VN-010 follow-up)
+- Category: slow
+- Severity: low
+- Vita commit: 751d90853d8e10c308247ac5c4a56dcc907f890d
+- Mode: vitac run
+- Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/19 (enhancement; follow-up to #10 / VN-010)
+- Repro: from the vitakv repo root, 2000 `SET`s, one `SNAPSHOT`, 2000 more `SET`s, then `QUIT`, timed with `vitac run` and with a native `-O2` binary.
+- Expected: no specific number; the interpreter closer to native.
+- Actual (on 751d908, 8-core x86-64): release-built interpreter 8.4–8.6 s, debug-built interpreter 31.5 s, native `-O0` 4.6 s, native `-O2` 1.6–1.7 s. Interpreter and native outputs are identical. The default fuel limit from VN-010 is gone; this is only the speed gap.
+
+### VN-020: No `Result.is_ok` / `is_err` / `unwrap_or`
+- Category: missing feature
+- Severity: low
+- Vita commit: 751d90853d8e10c308247ac5c4a56dcc907f890d
+- Mode: build
+- Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/20 (enhancement; follow-up to #7 / VN-007)
+- Repro: `$r: Result<i32, str> = Result::Ok(1);` then `r.is_ok()`, `r.is_err()` or `r.unwrap_or(0)`.
+- Expected: `is_ok` / `is_err` return `bool`; `unwrap_or(default)` returns the `Ok` value or the default.
+- Actual: type `Result<i32, str>` has no method `is_ok` (same for `is_err` and `unwrap_or`), exit 2. Workaround: a match on `Result::Ok` / `Result::Err`.
+
+### VN-021: No numeric conversion between integer types
+- Category: missing feature
+- Severity: low
+- Vita commit: 751d90853d8e10c308247ac5c4a56dcc907f890d
+- Mode: build
+- Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/21 (enhancement; follow-up to #9 / VN-009)
+- Repro: `$n: usize = 5; $x = n as i64;`
+- Expected: an explicit conversion such as `n as i64`.
+- Actual: `Vita does not support `as` casts`, exit 2. Assigning a `usize` to an `i64` is `expected i64, got usize`. Workaround: keep everything `usize`.
+
+### VN-022: No range iteration
+- Category: missing feature
+- Severity: low
+- Vita commit: 751d90853d8e10c308247ac5c4a56dcc907f890d
+- Mode: build
+- Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/22 (enhancement; follow-up to #9 / VN-009)
+- Repro: `* i:0..2 { }` (also `0..=2`).
+- Expected: the loop binds `i` to each value in the range.
+- Actual: `range iteration is unsupported; use a conditional loop or iterate an array`, exit 2. Workaround: `* i < n { ... i += 1; }`.
+
+### VN-023: Enum variants carry only one payload
+- Category: missing feature
+- Severity: low
+- Vita commit: 751d90853d8e10c308247ac5c4a56dcc907f890d
+- Mode: build
+- Found by: Croissant
+- Issue: https://github.com/phosphorus-lab/vita/issues/23 (enhancement; follow-up to #2 / VN-002)
+- Repro: `enum E { A, B(i32, i32) }`
+- Expected: a variant can carry more than one value.
+- Actual: `an enum variant takes one payload; put multiple fields in a struct`, exit 2. Workaround: wrap the fields in a struct. vitakv does this for transaction frames and snapshot entries.
+
 ## Missing features that are not bugs (seen while building vitakv)
 
 - No `str` concatenation operator: `"a" + "b"` -> `Add is not defined for str`. Use `str::format("{}{}", a, b)`.
 - Arrays have a fixed length and no push/append; growing means allocating `[x; n + 1]` and copying (vitakv's `store.put`).
-- Enum variants carry one payload (VN-002); the compiler now says so clearly.
-- No `Result` helper methods besides `unwrap()` (VN-007).
+- Enum variants carry one payload (VN-002, VN-023, [#23](https://github.com/phosphorus-lab/vita/issues/23)); the compiler now says so clearly.
+- No `Result` helper methods besides `unwrap()` (VN-007, VN-020, [#20](https://github.com/phosphorus-lab/vita/issues/20)).
 - `file::read` and `file::write` still terminate the program on failure (documented). Use `file::is_file` before `read`, and `file::try_write` when a failed write should be recoverable.
-- No `as` casts or integer-type conversions, and no `a..b` range loops (VN-009).
+- No `as` casts or integer-type conversions (VN-009, VN-021, [#21](https://github.com/phosphorus-lab/vita/issues/21)), and no `a..b` range loops (VN-022, [#22](https://github.com/phosphorus-lab/vita/issues/22)).
 - Unsuffixed float literals are f32 (VN-013).
-- Stdlib maps, sets, stacks and queues alias on assignment (VN-012, documented).
+- Stdlib maps, sets, stacks and queues alias on assignment (VN-012, documented; copy-on-write requested in [#17](https://github.com/phosphorus-lab/vita/issues/17)).
