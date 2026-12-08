@@ -1,17 +1,25 @@
 // Layer 1: the in-memory store.
 //
-// A Store is a plain value: two parallel arrays (keys[i] -> vals[i]).
-// Every operation takes a Store and returns a new one; callers keep their
-// old value untouched. That makes a snapshot a one-line binding
+// A Store is a plain value: parallel arrays, one slot per key. Every
+// operation takes a Store and returns a new one; callers keep their old
+// value untouched. That makes a snapshot a one-line binding
 // (`$snap = store;`) and relies on vita's copy-on-write to keep it cheap.
+//
+// Each entry has a kind ("string", "list", "hash" or "set", M3) and an
+// absolute expiry time in Unix milliseconds (0 = none, M3). A string's
+// value is the string itself (tabs allowed). The other kinds keep their
+// elements as text: every element followed by a TAB (`a<TAB>b<TAB>`), a
+// hash as field, value, field, value, ... Elements come from protocol
+// fields, so they never contain a TAB or LF. An empty container is never
+// stored: removing its last element deletes the key.
 
-@struct Store { keys: str[], vals: str[] }
+@struct Store { keys: str[], vals: str[], kinds: str[], exps: i64[] }
 
 impl Store {
-    @fn empty() -> Store { .{ keys = [""; 0], vals = [""; 0] } }
+    @fn empty() -> Store { .{ keys = [""; 0], vals = [""; 0], kinds = [""; 0], exps = [0i64; 0] } }
 }
 
-// Number of entries.
+// Number of entries (expired ones included until purge removes them).
 @fn size(s: Store) -> usize { s.keys.len() }
 
 // Index of `key`, or size(s) when it is absent.
@@ -27,6 +35,7 @@ impl Store {
 
 @fn has(s: Store, key: str) -> bool { index_of(s, key) < s.keys.len() }
 
+// The raw value text of any kind.
 @fn get(s: Store, key: str) -> Result<str, str> {
     $at = index_of(s, key);
     at < s.keys.len() ? {
@@ -36,28 +45,52 @@ impl Store {
     }
 }
 
-@fn put(s: Store, key: str, value: str) -> Store {
+// "" when the key is absent.
+@fn kind_of(s: Store, key: str) -> str {
+    $at = index_of(s, key);
+    at < s.keys.len() ? { s.kinds[at] }! { "" }
+}
+
+// 0 when the key is absent or has no expiry.
+@fn exp_of(s: Store, key: str) -> i64 {
+    $at = index_of(s, key);
+    at < s.keys.len() ? { s.exps[at] }! { 0i64 }
+}
+
+// Sets every field of one entry, adding it when absent.
+@fn put_entry(s: Store, key: str, kind: str, value: str, exp: i64) -> Store {
     $at = index_of(s, key);
     $n = s.keys.len();
     at < n ? {
         // Existing key: overwrite one slot. Other holders of the old
         // value (snapshots) keep seeing the old arrays.
         s.vals[at] = value;
+        s.kinds[at] = kind;
+        s.exps[at] = exp;
         s
     }! {
         $keys = [""; n + 1];
         $vals = [""; n + 1];
+        $kinds = [""; n + 1];
+        $exps = [0i64; n + 1];
         $j: usize = 0;
         * j < n {
             keys[j] = s.keys[j];
             vals[j] = s.vals[j];
+            kinds[j] = s.kinds[j];
+            exps[j] = s.exps[j];
             j += 1;
         }
         keys[n] = key;
         vals[n] = value;
-        Store { keys = keys, vals = vals }
+        kinds[n] = kind;
+        exps[n] = exp;
+        Store { keys = keys, vals = vals, kinds = kinds, exps = exps }
     }
 }
+
+// A plain string value without expiry (SET semantics).
+@fn put(s: Store, key: str, value: str) -> Store { put_entry(s, key, "string", value, 0i64) }
 
 // Returns the store without `key` (unchanged when the key is absent).
 @fn delete(s: Store, key: str) -> Store {
@@ -66,17 +99,21 @@ impl Store {
     at < n ? {
         $keys = [""; n - 1];
         $vals = [""; n - 1];
+        $kinds = [""; n - 1];
+        $exps = [0i64; n - 1];
         $j: usize = 0;
         $w: usize = 0;
         * j < n {
             ? j != at {
                 keys[w] = s.keys[j];
                 vals[w] = s.vals[j];
+                kinds[w] = s.kinds[j];
+                exps[w] = s.exps[j];
                 w += 1;
             }
             j += 1;
         }
-        Store { keys = keys, vals = vals }
+        Store { keys = keys, vals = vals, kinds = kinds, exps = exps }
     }! {
         s
     }
@@ -84,3 +121,62 @@ impl Store {
 
 @fn key_at(s: Store, i: usize) -> str { s.keys[i] }
 @fn value_at(s: Store, i: usize) -> str { s.vals[i] }
+@fn kind_at(s: Store, i: usize) -> str { s.kinds[i] }
+@fn exp_at(s: Store, i: usize) -> i64 { s.exps[i] }
+
+// True when every entry is a string without expiry (the v1 file format
+// can hold it).
+@fn plain(s: Store) -> bool {
+    $ok = true;
+    * i: 0usize..s.keys.len() {
+        ? s.kinds[i] != "string" || s.exps[i] != 0i64 { ok = false; }
+    }
+    ok
+}
+
+// ---- expiry -----------------------------------------------------------
+
+@fn expired_at(s: Store, i: usize, now: i64) -> bool { s.exps[i] != 0i64 && s.exps[i] <= now }
+
+// The store without entries whose expiry time is at or before `now`.
+// Returns `s` itself (no copy) when nothing has expired.
+@fn purge(s: Store, now: i64) -> Store {
+    $n = s.keys.len();
+    $dead: usize = 0;
+    * i: 0usize..n { ? expired_at(s, i, now) { dead += 1; } }
+    ? dead == 0 { return s; }
+    $keys = [""; n - dead];
+    $vals = [""; n - dead];
+    $kinds = [""; n - dead];
+    $exps = [0i64; n - dead];
+    $w: usize = 0;
+    * i: 0usize..n {
+        ? !expired_at(s, i, now) {
+            keys[w] = s.keys[i];
+            vals[w] = s.vals[i];
+            kinds[w] = s.kinds[i];
+            exps[w] = s.exps[i];
+            w += 1;
+        }
+    }
+    Store { keys = keys, vals = vals, kinds = kinds, exps = exps }
+}
+
+// ---- container elements -----------------------------------------------
+
+// "a\tb\t" -> ["a", "b"]; "" -> []
+@fn items(text: str) -> str[] {
+    ? text.byte_len() == 0 { return [""; 0]; }
+    $parts = text.split("\t");
+    $n = parts.len() - 1;
+    $r = [""; n];
+    * i: 0usize..n { r[i] = parts[i]; }
+    r
+}
+
+// ["a", "b"] -> "a\tb\t"
+@fn join(parts: str[]) -> str {
+    $r = "";
+    * p: parts { r = str::format("{}{}\t", r, p); }
+    r
+}

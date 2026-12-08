@@ -14,6 +14,11 @@
 // file::read (which terminates on invalid UTF-8, VN-025) does not kill
 // recovery. Decoded payloads:
 //   SET<TAB>key<TAB>value | DEL<TAB>key | STATE<LF><persist::encode text>
+//   PUT<TAB>key<TAB>kind<TAB>expiry<TAB>value (M3: a whole typed entry, a
+//     persist v2 line; expiry is absolute Unix ms so replay is independent
+//     of when it runs) | TXN<LF><one SET/DEL/PUT/CLEAR per line>
+// A write is logged as the key's resulting entry, not as the command, so
+// replaying it never depends on the clock or on what expired meanwhile.
 
 #stdlib::bytes;
 #stdlib::file;
@@ -100,8 +105,20 @@ fn check_body(len_text: str, sum_text: str, body: str) -> Result<str, str> {
 @fn del_payload(key: str) -> str { str::format("DEL\t{}", key) }
 @fn state_payload(s: store::Store) -> str { str::format("STATE\n{}", persist::encode(s)) }
 
-// One operation of a transaction record: `SET<TAB>k<TAB>v`, `DEL<TAB>k` or
-// `CLEAR` (drop every key; used for RESTORE/LOAD inside a transaction).
+// The record that makes `key` in a replayed store equal to `key` in `s`:
+// DEL when absent, SET for a plain string, else PUT with kind and expiry.
+@fn key_payload(s: store::Store, key: str) -> str {
+    $at = store::index_of(s, key);
+    ? at >= store::size(s) { return del_payload(key); }
+    store::kind_at(s, at) == "string" && store::exp_at(s, at) == 0i64 ? {
+        set_payload(key, store::value_at(s, at))
+    }! {
+        str::format("PUT\t{}\t{}\t{}\t{}", key, store::kind_at(s, at), store::exp_at(s, at), store::value_at(s, at))
+    }
+}
+
+// One operation of a transaction record: `SET<TAB>k<TAB>v`, `DEL<TAB>k`,
+// `PUT<TAB>...` or `CLEAR` (drop every key; old records only).
 fn apply_op(s: store::Store, op: str) -> Result<store::Store, str> {
     ? op == "CLEAR" { return Result::Ok(store::Store::empty()); }
     ? !op.contains("\t") { return Result::Err("bad payload"); }
@@ -112,6 +129,7 @@ fn apply_op(s: store::Store, op: str) -> Result<store::Store, str> {
             Result::Ok(store::put(s, rest.before("\t"), rest.after("\t")))
         }! { Result::Err("bad payload") },
         "DEL" => Result::Ok(store::delete(s, rest)),
+        "PUT" => persist::decode_entry(s, rest),
         _ => Result::Err("bad payload"),
     }
 }

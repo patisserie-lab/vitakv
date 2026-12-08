@@ -228,7 +228,15 @@ fn main() {
     process::error(str::format("vitakv-server: listening on {}:{}", o.host, port));
     $clients: Client[] = [Client { s = net::TcpStream { handle = 0 }, input = empty_bytes(), output = empty_bytes(),
                                    conn = proto::Conn::blank(), close_after_write = false, dead = true }; 0];
+    $last_sweep = proto::now_ms();
     * true {
+        // Periodic expiry (M3), about once a second; requests also purge
+        // lazily (proto.vita).
+        $t = proto::now_ms();
+        ? t - last_sweep >= 1000i64 {
+            sh = proto::sweep(sh);
+            last_sweep = t;
+        }
         $n = clients.len();
         $socks: i64[] = [0; n + 1];
         $ints: i64[] = [1; n + 1];

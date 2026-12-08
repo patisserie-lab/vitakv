@@ -75,10 +75,41 @@ says otherwise.
 | Command | Reply | Errors |
 |---|---|---|
 | `SET key value` | `OK` | `ERR usage: SET key value`, `ERR key may not contain a tab` |
-| `GET key` | `=value` or `NIL` | `ERR usage: GET key` |
+| `GET key` | `=value` or `NIL` | `ERR usage: GET key`, `ERR wrong type` |
 | `DEL key` | `OK` | `ERR not found` |
 | `COUNT` | `=N`, the number of keys | |
 | `KEYS` | `*N` then one `=key` line per key | |
+| `TYPE key` | `=string`, `=list`, `=hash`, `=set`, or `=none` when absent | |
+
+### Data types
+
+Every key holds one type of value: a string (what `SET` stores), a list, a
+hash or a set. A command for one type on a key of another type replies
+`ERR wrong type` and changes nothing. `SET` replaces a value of any type
+(and drops its expiry); `DEL`, `KEYS`, `COUNT` and `TYPE` work on every
+type. A list, hash or set that loses its last element is deleted.
+Elements, fields and members are single request fields, so unlike a `SET`
+value they cannot contain a TAB.
+
+Inside a transaction, a write command replies from the transaction's own
+view. The outermost `COMMIT` runs the transaction's write commands again,
+in order, on the database as it is at commit time, so e.g. two
+transactions that each `INCR` a key both count. If one of them fails then
+(for example the key now holds another type), `COMMIT` replies with that
+error, nothing is applied, and the transaction stays open.
+
+### Integers
+
+A string that is a canonical decimal 64-bit signed integer (`-12`, `0`,
+`42`; not `+1`, `007` or ` 1`) can be incremented. A missing key counts as
+`0`. The result is stored as a string and the key keeps its expiry.
+
+| Command | Reply | Errors |
+|---|---|---|
+| `INCR key` | `=N`, the new value | `ERR wrong type`, `ERR value is not an integer`, `ERR increment or decrement would overflow` |
+| `DECR key` | `=N` | same as `INCR` |
+| `INCRBY key n` | `=N` | same as `INCR`, and `ERR not an integer` for a bad `n` |
+| `DECRBY key n` | `=N` | same as `INCRBY` |
 
 ### Snapshots
 
@@ -124,6 +155,9 @@ after a crash the transaction is recovered entirely or not at all.
 ### Persistence
 
 `SAVE` and `LOAD` paths are on the **server's** filesystem, not the client's.
+A file with only plain strings uses the v1 format (`key<TAB>value` lines).
+Otherwise `SAVE` writes v2, which keeps types and expiry times (see
+`src/persist.vita`); `LOAD` reads both.
 
 | Command | Reply | Errors |
 |---|---|---|

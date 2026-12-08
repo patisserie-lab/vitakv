@@ -8,18 +8,28 @@
 //
 // A transaction keeps a private view (the store as of the outermost BEGIN
 // plus its own writes, so reads inside see its own writes) and a write-set:
-// the ordered SET/DEL operations it made (`ops`, one per line; RESTORE and
-// LOAD become CLEAR plus SETs). `marks` holds the write-set length at each
+// the ordered operations it made (`ops`, one ops.vita line each; RESTORE
+// and LOAD become CLEAR plus PUTs). `marks` holds the write-set length at each
 // open BEGIN, so a nested ROLLBACK just truncates to its mark. The outermost
 // COMMIT applies the write-set onto the *current* committed store, not onto
 // the BEGIN-time copy, and logs it to the WAL as one record before replying
 // OK. So commits of other connections are never lost; if two transactions
-// write the same key, the last one to commit wins. There is no conflict
-// detection and reads inside a transaction do not see other connections'
-// later commits; M4 adds snapshot isolation and `ERR conflict`.
+// write the same key, the last one to commit wins (INCR and other
+// read-modify-write operations are re-run, so both count). If an operation
+// fails at COMMIT (e.g. the key now holds another type) nothing is applied
+// and the transaction stays open. There is no conflict detection and reads
+// inside a transaction do not see other connections' later commits; M4
+// adds snapshot isolation and `ERR conflict`.
+//
+// Expiry (M3): keys carry an absolute expiry time. Every request first
+// purges expired keys (lazy expiry) and the server calls sweep() about once
+// a second (periodic expiry). Purging is not logged: the WAL stores
+// absolute times, so a replayed expired key is purged the same way.
 
 #stdlib::string;
+#stdlib::time;
 #db;
+#ops;
 #persist;
 #store;
 #wal;
@@ -86,14 +96,23 @@ fn record(c: Conn, op: str) -> Conn {
     c
 }
 
-// Operations that make the store equal to `st`: CLEAR, then a SET per key.
+// Operations that make the store equal to `st`: CLEAR, then a PUT/SET
+// per key (kinds and expiry kept).
 fn replace_ops(st: store::Store) -> str {
     $r = "CLEAR\n";
     $n = store::size(st);
     * i: 0usize..n {
-        r = str::format("{}{}\n", r, wal::set_payload(store::key_at(st, i), store::value_at(st, i)));
+        r = str::format("{}{}\n", r, wal::key_payload(st, store::key_at(st, i)));
     }
     r
+}
+
+@fn now_ms() -> i64 { time::now_ns() / 1000000i64 }
+
+// Periodic expiry: drop expired keys from the committed store.
+@fn sweep(sh: Shared) -> Shared {
+    sh.committed = store::purge(sh.committed, now_ms());
+    sh
 }
 
 // "a\tb\tc" -> ["a", "b", "c"]; "" -> []
@@ -131,40 +150,72 @@ fn publish(c: Conn, sh: Shared, next: store::Store, payload: str, ok_reply: str)
 
 fn usage(c: Conn, sh: Shared, u: str) -> Out { out(c, sh, err(str::format("usage: {}", u))) }
 
+// Run one write operation (ops.vita) for the connection: inside a
+// transaction on the private view (recorded in the write-set), otherwise on
+// the committed store, logging the key's resulting entry.
+fn write(c: Conn, sh: Shared, op: str) -> Out {
+    $r = ops::run(view(c, sh), op, now_ms());
+    ? r.err.byte_len() > 0 { return out(c, sh, err(r.err)); }
+    ? !r.changed { return out(c, sh, r.reply); }
+    db::depth(c.db) > 0 ? {
+        c.db = db::with_store(c.db, r.s);
+        c = record(c, op);
+        out(c, sh, r.reply)
+    }! {
+        publish(c, sh, r.s, wal::key_payload(r.s, ops::key_of(op)), r.reply)
+    }
+}
+
+// The key's kind must be `kind` (or absent).
+fn kind_ok(s: store::Store, key: str, kind: str) -> bool {
+    $k = store::kind_of(s, key);
+    k == "" || k == kind
+}
+
 fn do_set(c: Conn, sh: Shared, f: str[], line: str) -> Out {
     ? f.len() < 3 || f[1].byte_len() == 0 { return usage(c, sh, "SET key value"); }
     // The value is the rest of the line after the key, tabs included.
-    $rest = line.after("\t").after("\t");
-    $next = store::put(view(c, sh), f[1], rest);
-    db::depth(c.db) > 0 ? {
-        c.db = db::with_store(c.db, next);
-        c = record(c, wal::set_payload(f[1], rest));
-        out(c, sh, "OK\n")
-    }! {
-        publish(c, sh, next, wal::set_payload(f[1], rest), "OK\n")
-    }
+    write(c, sh, wal::set_payload(f[1], line.after("\t").after("\t")))
 }
 
 fn do_get(c: Conn, sh: Shared, f: str[]) -> Out {
     ? f.len() != 2 || f[1].byte_len() == 0 { return usage(c, sh, "GET key"); }
-    store::get(view(c, sh), f[1]) => {
-        Result::Ok(v) => out(c, sh, value(v)),
+    $v = view(c, sh);
+    ? !kind_ok(v, f[1], "string") { return out(c, sh, err(ops::wrong_type())); }
+    store::get(v, f[1]) => {
+        Result::Ok(x) => out(c, sh, value(x)),
         Result::Err(_) => out(c, sh, "NIL\n"),
     }
+}
+
+fn do_type(c: Conn, sh: Shared, f: str[]) -> Out {
+    ? f.len() != 2 || f[1].byte_len() == 0 { return usage(c, sh, "TYPE key"); }
+    $k = store::kind_of(view(c, sh), f[1]);
+    out(c, sh, value(k == "" ? { "none" }! { k }))
+}
+
+// INCR k | DECR k | INCRBY k n | DECRBY k n
+fn do_incr(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
+    $by = verb == "INCR" || verb == "DECR";
+    ? (by && f.len() != 2) || (!by && f.len() != 3) || f[1].byte_len() == 0 {
+        return usage(c, sh, by ? { str::format("{} key", verb) }! { str::format("{} key n", verb) });
+    }
+    $n = by ? { "1" }! { f[2] };
+    $neg = verb == "DECR" || verb == "DECRBY";
+    ? neg {
+        $p = ops::parse_int(n);
+        ? p.is_err() { return out(c, sh, err("not an integer")); }
+        ? p.unwrap() == ops::min_i64() { return out(c, sh, err("increment or decrement would overflow")); }
+        n = str::format("{}", 0i64 - p.unwrap());
+    }
+    write(c, sh, str::format("INCRBY\t{}\t{}", f[1], n))
 }
 
 fn do_del(c: Conn, sh: Shared, f: str[]) -> Out {
     ? f.len() != 2 || f[1].byte_len() == 0 { return usage(c, sh, "DEL key"); }
     $v = view(c, sh);
     ? !store::has(v, f[1]) { return out(c, sh, err("not found")); }
-    $next = store::delete(v, f[1]);
-    db::depth(c.db) > 0 ? {
-        c.db = db::with_store(c.db, next);
-        c = record(c, wal::del_payload(f[1]));
-        out(c, sh, "OK\n")
-    }! {
-        publish(c, sh, next, wal::del_payload(f[1]), "OK\n")
-    }
+    write(c, sh, wal::del_payload(f[1]))
 }
 
 fn do_keys(c: Conn, sh: Shared) -> Out {
@@ -212,9 +263,13 @@ fn do_sget(c: Conn, sh: Shared, f: str[]) -> Out {
     ? f.len() != 3 { return usage(c, sh, "SGET id key"); }
     parse_id(f[1]) => {
         Result::Ok(id) => find_snapshot(sh, id) => {
-            Result::Ok(st) => store::get(st, f[2]) => {
-                Result::Ok(v) => out(c, sh, value(v)),
-                Result::Err(_) => out(c, sh, "NIL\n"),
+            Result::Ok(snap) => {
+                $st = store::purge(snap, now_ms());
+                ? !kind_ok(st, f[2], "string") { return out(c, sh, err(ops::wrong_type())); }
+                store::get(st, f[2]) => {
+                    Result::Ok(v) => out(c, sh, value(v)),
+                    Result::Err(_) => out(c, sh, "NIL\n"),
+                }
             },
             Result::Err(e) => out(c, sh, err(e)),
         },
@@ -226,13 +281,13 @@ fn do_restore(c: Conn, sh: Shared, f: str[]) -> Out {
     ? f.len() != 2 { return usage(c, sh, "RESTORE id"); }
     parse_id(f[1]) => {
         Result::Ok(id) => find_snapshot(sh, id) => {
-            Result::Ok(st) => db::depth(c.db) > 0 ? {
+            Result::Ok(snap) => { $st = store::purge(snap, now_ms()); db::depth(c.db) > 0 ? {
                 c.db = db::with_store(c.db, st);
                 c.ops = str::format("{}{}", c.ops, replace_ops(st));
                 out(c, sh, "OK\n")
             }! {
                 publish(c, sh, st, "STATE", "OK\n")
-            },
+            } },
             Result::Err(e) => out(c, sh, err(e)),
         },
         Result::Err(e) => out(c, sh, err(e)),
@@ -256,30 +311,59 @@ fn close_frame(c: Conn) -> Conn {
     c
 }
 
+// Re-runs the write-set on `base`. Returns the new store and the WAL
+// payload (the final entry of every key it wrote, or the whole state when it
+// contains CLEAR), or the first operation's error.
+@struct Applied { s: store::Store, payload: str, err: str }
+
+fn apply_writeset(base: store::Store, opset: str, now: i64) -> Applied {
+    $cur = base;
+    $keys = "";
+    $clear = false;
+    * op: opset.split("\n") {
+        ? op.byte_len() > 0 {
+            $r = ops::run(cur, op, now);
+            ? r.err.byte_len() > 0 { return Applied { s = base, payload = "", err = r.err }; }
+            cur = r.s;
+            $k = ops::key_of(op);
+            ? op == "CLEAR" { clear = true; }
+            ? k.byte_len() > 0 { keys = str::format("{}{}\n", keys, k); }
+        }
+    }
+    ? clear { return Applied { s = cur, payload = "STATE", err = "" }; }
+    $p = "";
+    $seen = "\n";
+    * k: keys.split("\n") {
+        $tag = str::format("\n{}\n", k);
+        ? k.byte_len() > 0 && !seen.contains(tag) {
+            seen = str::format("{}{}\n", seen, k);
+            p = str::format("{}{}\n", p, wal::key_payload(cur, k));
+        }
+    }
+    Applied { s = cur, payload = wal::txn_payload(p), err = "" }
+}
+
 fn do_commit(c: Conn, sh: Shared) -> Out {
     $d = db::depth(c.db);
     ? d == 0 { return out(c, sh, err("no transaction")); }
     ? d > 1 { return out(close_frame(c), sh, "OK\n"); }
-    // Outermost: apply the write-set onto the current committed store.
+    // Outermost: re-run the write-set on the current committed store.
     ? c.ops.byte_len() == 0 { return out(close_frame(c), sh, "OK\n"); }
-    wal::apply_ops(sh.committed, c.ops) => {
-        Result::Ok(next) => {
-            $before = sh.committed;
-            sh.committed = next;
-            $l = log_change(sh, wal::txn_payload(c.ops));
-            sh = l.shared;
-            l.ok ? {
-                c = close_frame(c);
-                c.ops = "";
-                out(c, sh, "OK\n")
-            }! {
-                // Nothing was applied; the transaction stays open so the
-                // client can retry the COMMIT or ROLLBACK.
-                sh.committed = before;
-                out(c, sh, err("cannot write log"))
-            }
-        },
-        Result::Err(_) => out(c, sh, err("cannot apply transaction")),
+    $a = apply_writeset(sh.committed, c.ops, now_ms());
+    // Nothing is applied on an error; the transaction stays open so the
+    // client can ROLLBACK (or retry the COMMIT).
+    ? a.err.byte_len() > 0 { return out(c, sh, err(a.err)); }
+    $before = sh.committed;
+    sh.committed = a.s;
+    $l = log_change(sh, a.payload);
+    sh = l.shared;
+    l.ok ? {
+        c = close_frame(c);
+        c.ops = "";
+        out(c, sh, "OK\n")
+    }! {
+        sh.committed = before;
+        out(c, sh, err("cannot write log"))
     }
 }
 
@@ -321,13 +405,13 @@ fn do_load(c: Conn, sh: Shared, line: str) -> Out {
     $path = line.after("\t");
     ? !line.contains("\t") || path.byte_len() == 0 { return usage(c, sh, "LOAD path"); }
     persist::load(path) => {
-        Result::Ok(s) => db::depth(c.db) > 0 ? {
+        Result::Ok(loaded) => { $s = store::purge(loaded, now_ms()); db::depth(c.db) > 0 ? {
             c.db = db::with_store(c.db, s);
             c.ops = str::format("{}{}", c.ops, replace_ops(s));
             out(c, sh, value(str::format("{}", store::size(s))))
         }! {
             publish(c, sh, s, "STATE", value(str::format("{}", store::size(s))))
-        },
+        } },
         Result::Err(e) => out(c, sh, err(e)),
     }
 }
@@ -353,6 +437,10 @@ fn do_info(c: Conn, sh: Shared, clients: usize) -> Out {
 @fn exec(c: Conn, sh: Shared, raw: str, clients: usize) -> Out {
     $line = raw.strip_suffix("\r");
     ? line.byte_len() == 0 { return out(c, sh, ""); }
+    // Lazy expiry: purge before every request.
+    $now = now_ms();
+    sh.committed = store::purge(sh.committed, now);
+    ? db::depth(c.db) > 0 { c.db = db::with_store(c.db, store::purge(db::current(c.db), now)); }
     c = sync_view(c, sh);
     $f = fields(line);
     $verb = f[0].upper();
@@ -360,6 +448,11 @@ fn do_info(c: Conn, sh: Shared, clients: usize) -> Out {
         "SET" => do_set(c, sh, f, line),
         "GET" => do_get(c, sh, f),
         "DEL" => do_del(c, sh, f),
+        "TYPE" => do_type(c, sh, f),
+        "INCR" => do_incr(c, sh, f, verb),
+        "DECR" => do_incr(c, sh, f, verb),
+        "INCRBY" => do_incr(c, sh, f, verb),
+        "DECRBY" => do_incr(c, sh, f, verb),
         "COUNT" => out(c, sh, value(str::format("{}", store::size(view(c, sh))))),
         "KEYS" => do_keys(c, sh),
         "SNAPSHOT" => do_snapshot(c, sh),

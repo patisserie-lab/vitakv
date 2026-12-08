@@ -1,33 +1,73 @@
 // Layer 3: saving and loading a Store as text.
 //
-// Format: one entry per line, `key<TAB>value<LF>`. Keys never contain
-// whitespace (the CLI splits on it). A value may contain tabs: the key ends
-// at the FIRST tab. Values never contain a newline.
+// Format v1 (only plain strings without expiry): one entry per line,
+// `key<TAB>value<LF>`. A value may contain tabs: the key ends at the FIRST
+// tab. Values never contain a newline.
+//
+// Format v2 (M3, written when any entry is typed or has an expiry): the
+// first line is `#vitakv 2` (it has no TAB, so a v1 reader rejects it
+// instead of misreading it), then one entry per line,
+// `key<TAB>kind<TAB>expiry<TAB>value<LF>`: kind is string, list, hash or
+// set, expiry is absolute Unix milliseconds (0 = none) and value is the
+// store text (store.vita), last so it may contain tabs.
 
 #stdlib::file;
 #stdlib::string;
 #store;
 
+@fn header() -> str { "#vitakv 2" }
+
 @fn encode(s: store::Store) -> str {
     $out = "";
-    $i: usize = 0;
     $n = store::size(s);
-    * i < n {
-        out = str::format("{}{}\t{}\n", out, store::key_at(s, i), store::value_at(s, i));
-        i += 1;
+    $v2 = !store::plain(s);
+    ? v2 { out = str::format("{}\n", header()); }
+    * i: 0usize..n {
+        v2 ? {
+            out = str::format("{}{}\t{}\t{}\t{}\n", out, store::key_at(s, i), store::kind_at(s, i),
+                store::exp_at(s, i), store::value_at(s, i));
+        }! {
+            out = str::format("{}{}\t{}\n", out, store::key_at(s, i), store::value_at(s, i));
+        }
     }
     out
+}
+
+@fn known_kind(k: str) -> bool { k == "string" || k == "list" || k == "hash" || k == "set" }
+
+// One v2 entry line ("key\tkind\texp\tvalue") added to `s`.
+@fn decode_entry(s: store::Store, line: str) -> Result<store::Store, str> {
+    $p = line.split("\t");
+    ? p.len() < 4 || p[0].byte_len() == 0 || !known_kind(p[1]) { return Result::Err("corrupt file"); }
+    $value = line.after("\t").after("\t").after("\t");
+    i64::parse(p[2]) => {
+        Result::Ok(e) => e < 0i64 ? { Result::Err("corrupt file") }! {
+            Result::Ok(store::put_entry(s, p[0], p[1], value, e))
+        },
+        Result::Err(_) => Result::Err("corrupt file"),
+    }
 }
 
 @fn decode(text: str) -> Result<store::Store, str> {
     $s = store::Store::empty();
     $bad = false;
+    $v2 = text.starts(str::format("{}\n", header()));
+    $first = true;
     * line: text.split("\n") {
-        ? line.byte_len() > 0 {
-            line.contains("\t") ? {
-                s = store::put(s, line.before("\t"), line.after("\t"));
+        $skip = first && v2;
+        first = false;
+        ? !bad && !skip && line.byte_len() > 0 {
+            v2 ? {
+                decode_entry(s, line) => {
+                    Result::Ok(next) => { s = next; },
+                    Result::Err(_) => { bad = true; },
+                };
             }! {
-                bad = true;
+                line.contains("\t") ? {
+                    s = store::put(s, line.before("\t"), line.after("\t"));
+                }! {
+                    bad = true;
+                }
             }
         }
     }
