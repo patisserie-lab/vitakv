@@ -1,8 +1,0 @@
-// Smoke test for ffi/walio.c: durable append through a C callback (VN-024).
-#stdlib::c;
-#stdlib::io;
-fn main() {
-    io::writeln(c::text("wal_append", "demo.wal\tSET a 1\n"));
-    io::writeln(c::text("wal_append", "demo.wal\tSET b 2\n"));
-    io::writeln(c::text("wal_append", "/nonexistent_dir/x.wal\tX\n"));
-}

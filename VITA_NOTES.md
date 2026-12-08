@@ -555,8 +555,20 @@ here; each entry is a self-contained report so it can be fixed later.
 - Arrays have a fixed length and no push/append; growing means allocating `[x; n + 1]` and copying (vitakv's `store.put`).
 - Enum variants can carry several values since 41a15b3 (VN-002, VN-023, [#23](https://github.com/phosphorus-lab/vita/issues/23)).
 - `Result` has `unwrap()`, and since 41a15b3 `is_ok()`, `is_err()` and `unwrap_or()` (VN-007, VN-020, [#20](https://github.com/phosphorus-lab/vita/issues/20)). `unwrap_or` evaluates its default eagerly.
-- No file append, open handle, readdir or fsync (VN-024), and `file::read` cannot read non-UTF-8 files without terminating (VN-025).
+- No file append, open handle, readdir or fsync (VN-024; optional fsync via native/walio.c, VN-026), and `file::read` cannot read non-UTF-8 files without terminating (VN-025).
 - `file::read` and `file::write` still terminate the program on failure (documented). Use `file::is_file` before `read`, and `file::try_write` when a failed write should be recoverable.
 - No `as` casts, but checked `T::from(value)` conversions exist since 41a15b3 (VN-009, VN-021, [#21](https://github.com/phosphorus-lab/vita/issues/21)). Numeric range loops `* i: a..b` exist since 41a15b3 (VN-022, [#22](https://github.com/phosphorus-lab/vita/issues/22)).
 - Unsuffixed float literals are f32 (VN-013).
 - Stdlib collection methods preserve snapshots since 41a15b3. Module-level mutators and shared receivers `(&map).put(...)` still update through aliases, and the README documents that (VN-012, [#17](https://github.com/phosphorus-lab/vita/issues/17)).
+
+### VN-026: Native build links every `c::text` symbol, even unreachable ones
+- Category: tooling / FFI
+- Severity: low (forces build-time selection of C backends)
+- Vita commit: 41a15b36db27ffeec5bbe2d185a69c14036a0f76
+- Mode: native only
+- Found by: Éclair
+- Issue: not filed (lead asked to record only)
+- Repro: a program with `c::text("wal_write", x)` behind a runtime flag that is false. `vitac run prog.vita` works without `--c-lib`; `vitac prog.vita -o p` fails at link: `undefined reference to 'vita_text_wal_write'` (`clang failed with exit status: 1`).
+- Expected: either both modes need `--c-lib`, or the native symbol is weak (codegen already emits `extern_weak` for other promises) and fails only when called.
+- Actual: interpreter and native disagree; a runtime-optional C backend cannot be linked out.
+- Workaround (vitakv): the C call lives in its own planet. `src/walback.vita` is pure vita; a walio build copies `native/walback.vita` over it and passes `--c-lib` (`WALIO=1 ./run_tests.sh`).

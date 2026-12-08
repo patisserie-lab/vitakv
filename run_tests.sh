@@ -13,6 +13,8 @@
 # A preK.sh script's stdout is added to the output (e.g. `ls data`).
 #
 #   VITAC=/path/to/vitac ./run_tests.sh [case-name ...]
+#   WALIO=1 also builds native/walio.c, passes --c-lib to both modes and
+#   adds --wal-backend=walio to every case that uses --data (VN-024).
 #
 # Exit status is 0 only when every case passes in both modes.
 set -u
@@ -30,8 +32,22 @@ if [ ! -x "$VITAC" ]; then echo "vitac not found (set VITAC=...)" >&2; exit 2; f
 echo "vitac: $VITAC ($("$VITAC" --version 2>&1 | head -1))"
 echo "vita ref: $(cat "$ROOT/VITA_REF")"
 
+SRC="$ROOT/src"
+clib=()
+if [ "${WALIO:-0}" = 1 ]; then
+  CC="${CC:-$(command -v clang || command -v cc)}"
+  if ! "$CC" -O2 -shared -fPIC "$ROOT/native/walio.c" -o "$WORK/libwalio.so" 2> "$WORK/walio.log"; then
+    echo "walio build FAILED:"; cat "$WORK/walio.log"; exit 2
+  fi
+  clib=(--c-lib "$WORK/libwalio.so")
+  # Build from a copy of src/ with the walio backend planet swapped in (VN-025).
+  cp -r "$ROOT/src" "$WORK/src" && cp "$ROOT/native/walback.vita" "$WORK/src/walback.vita"
+  SRC="$WORK/src"
+  echo "wal backend: walio"
+fi
+
 NATIVE="$WORK/vitakv"
-if ! "$VITAC" $OPT "$ROOT/src/main.vita" -o "$NATIVE" 2> "$WORK/build.log"; then
+if ! "$VITAC" $OPT "${clib[@]}" "$SRC/main.vita" -o "$NATIVE" 2> "$WORK/build.log"; then
   echo "native build FAILED:"; cat "$WORK/build.log"; exit 2
 fi
 
@@ -45,6 +61,7 @@ for name in "${names[@]}"; do
   # Each mode runs in its own scratch dir so SAVE/LOAD files do not collide.
   args=()
   if [ -f "$ROOT/tests/cases/$name.args" ]; then read -r -a args < "$ROOT/tests/cases/$name.args"; fi
+  if [ ${#clib[@]} -gt 0 ] && [[ " ${args[*]:-} " == *" --data "* ]]; then args+=(--wal-backend=walio); fi
   fuel_args=()
   if [ -n "${FUEL:-}" ]; then fuel_args=(--fuel "$FUEL"); fi
   for mode in run nat; do
@@ -55,7 +72,7 @@ for name in "${names[@]}"; do
       pre="$ROOT/tests/cases/$name.pre$phase.sh"
       if [ -f "$pre" ]; then ( cd "$WORK/$mode" && bash "$pre" >> "$WORK/$mode.out" ); fi
       if [ "$mode" = run ]; then
-        ( cd "$WORK/run" && "$VITAC" run "$ROOT/src/main.vita" "${fuel_args[@]}" -- "${args[@]}" < "$pin" >> "$WORK/run.out" 2>> "$WORK/run.err" ); rc=$?
+        ( cd "$WORK/run" && "$VITAC" run "$SRC/main.vita" "${fuel_args[@]}" "${clib[@]}" -- "${args[@]}" < "$pin" >> "$WORK/run.out" 2>> "$WORK/run.err" ); rc=$?
       else
         ( cd "$WORK/nat" && "$NATIVE" "${args[@]}" < "$pin" >> "$WORK/nat.out" 2>> "$WORK/nat.err" ); rc=$?
       fi
