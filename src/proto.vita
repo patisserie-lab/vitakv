@@ -1,0 +1,296 @@
+// M2: the wire protocol (PROTOCOL.md v1) on top of the db.
+//
+// Pure logic, no sockets: one request line (tabs between fields, LF and a
+// CR before it already removed) in, one reply (one or more lines) out.
+// Transactions belong to one connection, so each connection has its own
+// db::Db (its own transaction frames); the committed store and the
+// server-wide snapshots live in a Shared value that every connection sees.
+//
+// Isolation until M4: a connection inside a transaction works on its own
+// copy of the store taken at its outermost BEGIN, so it does not see other
+// connections' commits. When its outermost COMMIT succeeds, its copy
+// replaces the committed store, so commits of other connections made after
+// its BEGIN are lost. M4 adds snapshot isolation with conflict checks.
+
+#stdlib::string;
+#db;
+#persist;
+#store;
+#wal;
+
+@struct Shared {
+    committed: store::Store,
+    snaps: db::Snaps,
+    next_id: usize,
+    wal: wal::Wal,
+    data_dir: str,
+}
+
+@struct Conn { db: db::Db }
+
+@struct Out { conn: Conn, shared: Shared, reply: str, close: bool }
+
+impl Shared {
+    @fn new(committed: store::Store, wal: wal::Wal, data_dir: str) -> Shared {
+        .{ committed = committed, snaps = db::Snaps::NoSnap, next_id = 1, wal = wal, data_dir = data_dir }
+    }
+}
+
+impl Conn {
+    // A new connection starts outside any transaction with the committed store.
+    @fn new(sh: Shared) -> Conn { .{ db = db::with_store(db::Db::new(), sh.committed) } }
+}
+
+// The connection's view: inside a transaction, the store as of (and changed
+// since) its outermost BEGIN; otherwise the committed store.
+fn view(c: Conn, sh: Shared) -> store::Store {
+    db::depth(c.db) > 0 ? { db::current(c.db) }! { sh.committed }
+}
+
+fn sync_view(c: Conn, sh: Shared) -> Conn {
+    ? db::depth(c.db) == 0 { c.db = db::with_store(c.db, sh.committed); }
+    c
+}
+
+// "a\tb\tc" -> ["a", "b", "c"]; "" -> []
+fn fields(line: str) -> str[] { line.byte_len() == 0 ? { [""; 0] }! { line.split("\t") } }
+
+fn value(v: str) -> str { str::format("={}\n", v) }
+fn err(msg: str) -> str { str::format("ERR {}\n", msg) }
+
+fn out(c: Conn, sh: Shared, reply: str) -> Out { Out { conn = c, shared = sh, reply = reply, close = false } }
+
+// Log `payload` (or the whole store for LOG_STATE) when the connection is
+// outside a transaction. On failure the committed store is unchanged.
+@struct Logged { shared: Shared, ok: bool }
+
+fn log_change(sh: Shared, payload: str) -> Logged {
+    ? !sh.wal.on { return Logged { shared = sh, ok = true }; }
+    $p = payload == "STATE" ? { wal::state_payload(sh.committed) }! { payload };
+    wal::append(sh.wal, p) => {
+        Result::Ok(w) => { sh.wal = w; Logged { shared = sh, ok = true } },
+        Result::Err(_) => Logged { shared = sh, ok = false },
+    }
+}
+
+// A write outside a transaction: publish `next` as committed and log it.
+fn publish(c: Conn, sh: Shared, next: store::Store, payload: str, ok_reply: str) -> Out {
+    $before = sh.committed;
+    sh.committed = next;
+    $l = log_change(sh, payload);
+    sh = l.shared;
+    l.ok ? { out(c, sh, ok_reply) }! {
+        sh.committed = before;
+        out(c, sh, err("cannot write log"))
+    }
+}
+
+fn usage(c: Conn, sh: Shared, u: str) -> Out { out(c, sh, err(str::format("usage: {}", u))) }
+
+fn do_set(c: Conn, sh: Shared, f: str[], line: str) -> Out {
+    ? f.len() < 3 || f[1].byte_len() == 0 { return usage(c, sh, "SET key value"); }
+    // The value is the rest of the line after the key, tabs included.
+    $rest = line.after("\t").after("\t");
+    $next = store::put(view(c, sh), f[1], rest);
+    db::depth(c.db) > 0 ? {
+        c.db = db::with_store(c.db, next);
+        out(c, sh, "OK\n")
+    }! {
+        publish(c, sh, next, wal::set_payload(f[1], rest), "OK\n")
+    }
+}
+
+fn do_get(c: Conn, sh: Shared, f: str[]) -> Out {
+    ? f.len() != 2 || f[1].byte_len() == 0 { return usage(c, sh, "GET key"); }
+    store::get(view(c, sh), f[1]) => {
+        Result::Ok(v) => out(c, sh, value(v)),
+        Result::Err(_) => out(c, sh, "NIL\n"),
+    }
+}
+
+fn do_del(c: Conn, sh: Shared, f: str[]) -> Out {
+    ? f.len() != 2 || f[1].byte_len() == 0 { return usage(c, sh, "DEL key"); }
+    $v = view(c, sh);
+    ? !store::has(v, f[1]) { return out(c, sh, err("not found")); }
+    $next = store::delete(v, f[1]);
+    db::depth(c.db) > 0 ? {
+        c.db = db::with_store(c.db, next);
+        out(c, sh, "OK\n")
+    }! {
+        publish(c, sh, next, wal::del_payload(f[1]), "OK\n")
+    }
+}
+
+fn do_keys(c: Conn, sh: Shared) -> Out {
+    $s = view(c, sh);
+    $n = store::size(s);
+    $r = str::format("*{}\n", n);
+    * i: 0usize..n { r = str::format("{}={}", r, store::key_at(s, i)); r = str::format("{}\n", r); }
+    out(c, sh, r)
+}
+
+fn parse_id(text: str) -> Result<usize, str> {
+    usize::parse(text) => {
+        Result::Ok(n) => Result::Ok(n),
+        Result::Err(_) => Result::Err("bad snapshot id"),
+    }
+}
+
+// Server-wide snapshots.
+fn do_snapshot(c: Conn, sh: Shared) -> Out {
+    $id = sh.next_id;
+    sh.snaps = db::Snaps::Snap(db::SnapEntry { id = id, state = view(c, sh), rest = sh.snaps });
+    sh.next_id = id + 1;
+    out(c, sh, value(str::format("{}", id)))
+}
+
+fn find_snapshot(sh: Shared, id: usize) -> Result<store::Store, str> {
+    $node = sh.snaps;
+    $found: Result<store::Store, str> = Result::Err("no such snapshot");
+    $go = true;
+    * go {
+        node => {
+            db::Snaps::NoSnap => { go = false; },
+            db::Snaps::Snap(e) => {
+                ? e.id == id { found = Result::Ok(e.state); go = false; }! { node = e.rest; }
+            },
+        };
+    }
+    found
+}
+
+fn do_sget(c: Conn, sh: Shared, f: str[]) -> Out {
+    ? f.len() != 3 { return usage(c, sh, "SGET id key"); }
+    parse_id(f[1]) => {
+        Result::Ok(id) => find_snapshot(sh, id) => {
+            Result::Ok(st) => store::get(st, f[2]) => {
+                Result::Ok(v) => out(c, sh, value(v)),
+                Result::Err(_) => out(c, sh, "NIL\n"),
+            },
+            Result::Err(e) => out(c, sh, err(e)),
+        },
+        Result::Err(e) => out(c, sh, err(e)),
+    }
+}
+
+fn do_restore(c: Conn, sh: Shared, f: str[]) -> Out {
+    ? f.len() != 2 { return usage(c, sh, "RESTORE id"); }
+    parse_id(f[1]) => {
+        Result::Ok(id) => find_snapshot(sh, id) => {
+            Result::Ok(st) => db::depth(c.db) > 0 ? {
+                c.db = db::with_store(c.db, st);
+                out(c, sh, "OK\n")
+            }! {
+                publish(c, sh, st, "STATE", "OK\n")
+            },
+            Result::Err(e) => out(c, sh, err(e)),
+        },
+        Result::Err(e) => out(c, sh, err(e)),
+    }
+}
+
+fn do_begin(c: Conn, sh: Shared) -> Out {
+    c = sync_view(c, sh);
+    c.db = db::begin(c.db);
+    out(c, sh, "OK\n")
+}
+
+fn do_commit(c: Conn, sh: Shared) -> Out {
+    db::commit(c.db) => {
+        Result::Ok(next) => {
+            c.db = next;
+            db::depth(c.db) > 0 ? { out(c, sh, "OK\n") }! {
+                publish(c, sh, db::current(c.db), "STATE", "OK\n")
+            }
+        },
+        Result::Err(e) => out(c, sh, err(e)),
+    }
+}
+
+fn do_rollback(c: Conn, sh: Shared) -> Out {
+    db::rollback(c.db) => {
+        Result::Ok(next) => { c.db = next; out(sync_view(c, sh), sh, "OK\n") },
+        Result::Err(e) => out(c, sh, err(e)),
+    }
+}
+
+// Roll back every open transaction (client disconnected).
+@fn disconnect(c: Conn) -> Conn {
+    * db::depth(c.db) > 0 {
+        db::rollback(c.db) => {
+            Result::Ok(next) => { c.db = next; },
+            Result::Err(_) => {},
+        };
+    }
+    c
+}
+
+fn do_save(c: Conn, sh: Shared, line: str) -> Out {
+    $path = line.after("\t");
+    ? !line.contains("\t") || path.byte_len() == 0 { return usage(c, sh, "SAVE path"); }
+    persist::save(path, view(c, sh)) => {
+        Result::Ok(n) => out(c, sh, value(str::format("{}", n))),
+        Result::Err(e) => out(c, sh, err(e)),
+    }
+}
+
+fn do_load(c: Conn, sh: Shared, line: str) -> Out {
+    $path = line.after("\t");
+    ? !line.contains("\t") || path.byte_len() == 0 { return usage(c, sh, "LOAD path"); }
+    persist::load(path) => {
+        Result::Ok(s) => db::depth(c.db) > 0 ? {
+            c.db = db::with_store(c.db, s);
+            out(c, sh, value(str::format("{}", store::size(s))))
+        }! {
+            publish(c, sh, s, "STATE", value(str::format("{}", store::size(s))))
+        },
+        Result::Err(e) => out(c, sh, err(e)),
+    }
+}
+
+fn do_compact(c: Conn, sh: Shared) -> Out {
+    db::depth(c.db) > 0 ? { out(c, sh, err("not allowed inside a transaction")) }! {
+        wal::compact(sh.wal, sh.committed) => {
+            Result::Ok(w) => { sh.wal = w; out(c, sh, "OK\n") },
+            Result::Err(e) => out(c, sh, err(e)),
+        }
+    }
+}
+
+fn do_info(c: Conn, sh: Shared, clients: usize) -> Out {
+    $vita = "41a15b3";
+    $r = str::format("*6\n=version\t2.0.0\n=vita_ref\t{}\n=keys\t{}\n=clients\t{}\n=data_dir\t{}\n=sync\t{}\n",
+        vita, store::size(sh.committed), clients, sh.data_dir, sh.wal.on ? { "always" }! { "off" });
+    out(c, sh, r)
+}
+
+// Run one request line for connection `c`. `clients` is the open connection
+// count for INFO.
+@fn exec(c: Conn, sh: Shared, raw: str, clients: usize) -> Out {
+    $line = raw.strip_suffix("\r");
+    ? line.byte_len() == 0 { return out(c, sh, ""); }
+    c = sync_view(c, sh);
+    $f = fields(line);
+    $verb = f[0].upper();
+    verb => {
+        "SET" => do_set(c, sh, f, line),
+        "GET" => do_get(c, sh, f),
+        "DEL" => do_del(c, sh, f),
+        "COUNT" => out(c, sh, value(str::format("{}", store::size(view(c, sh))))),
+        "KEYS" => do_keys(c, sh),
+        "SNAPSHOT" => do_snapshot(c, sh),
+        "SGET" => do_sget(c, sh, f),
+        "RESTORE" => do_restore(c, sh, f),
+        "BEGIN" => do_begin(c, sh),
+        "COMMIT" => do_commit(c, sh),
+        "ROLLBACK" => do_rollback(c, sh),
+        "DEPTH" => out(c, sh, value(str::format("{}", db::depth(c.db)))),
+        "SAVE" => do_save(c, sh, line),
+        "LOAD" => do_load(c, sh, line),
+        "COMPACT" => do_compact(c, sh),
+        "PING" => out(c, sh, "PONG\n"),
+        "INFO" => do_info(c, sh, clients),
+        "QUIT" => Out { conn = c, shared = sh, reply = "OK\n", close = true },
+        _ => out(c, sh, err("unknown command")),
+    }
+}

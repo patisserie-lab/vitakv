@@ -1,0 +1,272 @@
+// vitakv-server: vitakv over TCP (PROTOCOL.md v1), M2.
+//
+//   vitakv-server [--host H] [--port P] [--data DIR]
+//
+// Default listen address 127.0.0.1:7379. One thread, poll-based: the
+// listener and every client are polled with net::poll_many; reads and writes
+// use try_recv / try_send so one slow client cannot block the others.
+// Each connection has its own input buffer, output buffer and transaction
+// state (proto.vita). With --data the WAL from M1 is replayed at startup and
+// every committed write is logged before its OK is sent.
+
+#stdlib::bytes;
+#stdlib::net;
+#stdlib::process;
+#stdlib::string;
+#db;
+#proto;
+#store;
+#wal;
+
+@struct Opts { host: str, port: i64, data: str }
+
+fn usage(msg: str) -> Opts {
+    process::error(str::format("vitakv-server: {}\nusage: vitakv-server [--host H] [--port P] [--data DIR]", msg));
+    process::exit(2);
+    Opts { host = "", port = 0, data = "" }
+}
+
+fn parse_args() -> Opts {
+    $o = Opts { host = "127.0.0.1", port = 7379, data = "" };
+    $i: i32 = 1;
+    $n = process::argc();
+    * i < n {
+        $a = process::arg(i);
+        ? a == "--host" || a == "--port" || a == "--data" {
+            ? i + 1 >= n { return usage(str::format("{} needs a value", a)); }
+            $v = process::arg(i + 1);
+            ? a == "--host" { o.host = v; }
+            ? a == "--data" { o.data = v; }
+            ? a == "--port" {
+                i64::parse(v) => {
+                    Result::Ok(p) => {
+                        ? p < 0 || p > 65535 { return usage("--port must be 0..65535"); }
+                        o.port = p;
+                    },
+                    Result::Err(_) => { return usage("--port must be a number"); },
+                };
+            }
+            i += 1;
+        }! {
+            return usage(str::format("unknown argument {}", a));
+        }
+        i += 1;
+    }
+    o
+}
+
+@struct Client {
+    s: net::TcpStream,
+    input: bytes::Bytes,
+    output: bytes::Bytes,
+    conn: proto::Conn,
+    close_after_write: bool,
+    dead: bool,
+}
+
+fn empty_bytes() -> bytes::Bytes { bytes::Bytes::from_utf8("") }
+
+fn queue(c: Client, text: str) -> Client {
+    c.output = c.output.concat(bytes::Bytes::from_utf8(text));
+    c
+}
+
+fn drop_client(c: Client) -> Client {
+    ? !c.dead {
+        c.s.close();
+        c.dead = true;
+        c.conn = proto::disconnect(c.conn);
+    }
+    c
+}
+
+// Try to write pending output. Returns the client (dead on error).
+fn flush(c: Client) -> Client {
+    $go = c.output.len() > 0 && !c.dead;
+    * go {
+        // The C callback takes at most 1 MiB per send (hex-encoded).
+        $n = c.output.len() > 1000000 ? { 1000000 }! { c.output.len() };
+        $chunk = c.output.slice(0, n) => {
+            Result::Ok(b) => b,
+            Result::Err(_) => empty_bytes(),
+        };
+        // Via hex, so a chunk that splits a UTF-8 character is sent unchanged.
+        $buf = bytes::Buffer::from_hex(chunk.to_hex()) => {
+            Result::Ok(b) => b,
+            Result::Err(_) => bytes::Buffer::empty(),
+        };
+        c.s.try_send(buf) => {
+            Result::Ok(a) => a => {
+                net::TcpAttempt::WouldBlock => { go = false; },
+                net::TcpAttempt::Ready(sent) => {
+                    ? sent <= 0 { go = false; }! {
+                        c.output = c.output.slice(usize::from(sent), c.output.len()) => {
+                            Result::Ok(rest) => rest,
+                            Result::Err(_) => empty_bytes(),
+                        };
+                        go = c.output.len() > 0;
+                    }
+                },
+            },
+            Result::Err(_) => { c = drop_client(c); go = false; },
+        };
+    }
+    ? c.close_after_write && c.output.len() == 0 { c = drop_client(c); }
+    c
+}
+
+// Handle complete lines in the input buffer.
+@struct Handled { client: Client, shared: proto::Shared }
+
+fn handle_lines(c: Client, sh: proto::Shared, clients: usize) -> Handled {
+    $nl = bytes::Bytes::from_utf8("\n");
+    $go = !c.dead;
+    * go {
+        c.input.find(nl) => {
+            Result::Ok(at) => {
+                ? at > 1048576 {
+                    c = queue(c, "ERR line too long\n");
+                    c.close_after_write = true;
+                    go = false;
+                }! {
+                    c.input.split(at) => {
+                        Result::Ok(parts) => {
+                            c.input = parts.right.slice(1, parts.right.len()) => {
+                                Result::Ok(rest) => rest,
+                                Result::Err(_) => empty_bytes(),
+                            };
+                            parts.left.to_utf8() => {
+                                Result::Ok(line) => {
+                                    $o = proto::exec(c.conn, sh, line, clients);
+                                    c.conn = o.conn;
+                                    sh = o.shared;
+                                    c = queue(c, o.reply);
+                                    ? o.close { c.close_after_write = true; go = false; }
+                                },
+                                Result::Err(_) => { c = queue(c, "ERR request is not UTF-8\n"); },
+                            };
+                        },
+                        Result::Err(_) => { go = false; },
+                    };
+                }
+            },
+            Result::Err(_) => {
+                ? c.input.len() > 1048576 {
+                    c = queue(c, "ERR line too long\n");
+                    c.close_after_write = true;
+                }
+                go = false;
+            },
+        };
+    }
+    c = flush(c);
+    Handled { client = c, shared = sh }
+}
+
+fn read_client(c: Client, sh: proto::Shared, clients: usize) -> Handled {
+    ? c.close_after_write { return Handled { client = c, shared = sh }; }
+    c.s.try_recv(65536) => {
+        Result::Ok(a) => a => {
+            net::TcpAttempt::WouldBlock => {},
+            net::TcpAttempt::Ready(b) => {
+                ? b.len() == 0 { c = drop_client(c); }! {
+                    c.input = c.input.concat(b.freeze());
+                }
+            },
+        },
+        Result::Err(_) => { c = drop_client(c); },
+    };
+    handle_lines(c, sh, clients)
+}
+
+fn remove_dead(cs: Client[]) -> Client[] {
+    $n: usize = 0;
+    * c: cs { ? !c.dead { n += 1; } }
+    ? n == cs.len() { return cs; }
+    $out: Client[] = [Client { s = net::TcpStream { handle = 0 }, input = empty_bytes(), output = empty_bytes(),
+                               conn = proto::Conn { db = db::Db::new() }, close_after_write = false, dead = true }; n];
+    $w: usize = 0;
+    * c: cs { ? !c.dead { out[w] = c; w += 1; } }
+    out
+}
+
+fn live_count(cs: Client[]) -> usize {
+    $n: usize = 0;
+    * c: cs { ? !c.dead { n += 1; } }
+    n
+}
+
+fn main() {
+    $o = parse_args();
+    $wal = wal::Wal::off();
+    $store = store::Store::empty();
+    ? o.data.byte_len() > 0 {
+        $op = wal::open(o.data);
+        wal = op.wal;
+        store = op.store;
+    }
+    $sh = proto::Shared::new(store, wal, o.data);
+    $listener = net::TcpListener::bind(o.host, o.port) => {
+        Result::Ok(l) => l,
+        Result::Err(e) => {
+            process::error(str::format("vitakv-server: cannot listen on {}:{}: {}", o.host, o.port, e));
+            process::exit(1);
+            return;
+        },
+    };
+    $port = listener.local_port() => { Result::Ok(p) => p, Result::Err(_) => o.port };
+    process::error(str::format("vitakv-server: listening on {}:{}", o.host, port));
+    $clients: Client[] = [Client { s = net::TcpStream { handle = 0 }, input = empty_bytes(), output = empty_bytes(),
+                                   conn = proto::Conn { db = db::Db::new() }, close_after_write = false, dead = true }; 0];
+    * true {
+        $n = clients.len();
+        $socks: i64[] = [0; n + 1];
+        $ints: i64[] = [1; n + 1];
+        socks[0] = listener.handle;
+        * i: 0usize..n {
+            socks[i + 1] = clients[i].s.handle;
+            // Also watch for writability when output is pending.
+            ? clients[i].output.len() > 0 { ints[i + 1] = 5; }
+        }
+        net::poll_many(socks, ints, 1000) => {
+            Result::Ok(r) => {
+                ? r[0] == 0 {
+                    // Accept everything that is waiting.
+                    $more = true;
+                    * more {
+                        listener.try_accept() => {
+                            Result::Ok(a) => a => {
+                                net::TcpAttempt::WouldBlock => { more = false; },
+                                net::TcpAttempt::Ready(s) => {
+                                    $nc: Client[] = [Client { s = net::TcpStream { handle = 0 }, input = empty_bytes(), output = empty_bytes(),
+                                                              conn = proto::Conn { db = db::Db::new() }, close_after_write = false, dead = true }; n + 1];
+                                    * i: 0usize..n { nc[i] = clients[i]; }
+                                    nc[n] = Client { s = s, input = empty_bytes(), output = empty_bytes(),
+                                                     conn = proto::Conn::new(sh), close_after_write = false, dead = false };
+                                    clients = nc;
+                                    n = n + 1;
+                                },
+                            },
+                            Result::Err(_) => { more = false; },
+                        };
+                    }
+                }
+                ? r[0] > 0 {
+                    $i = usize::from(r[0]) - 1;
+                    ? i < clients.len() {
+                        $c = clients[i];
+                        ? r[1] % 2 == 1 || r[1] / 16 % 2 == 1 || r[1] / 8 % 2 == 1 {
+                            $h = read_client(c, sh, live_count(clients));
+                            c = h.client;
+                            sh = h.shared;
+                        }
+                        c = flush(c);
+                        clients[i] = c;
+                    }
+                }
+            },
+            Result::Err(_) => {},
+        };
+        clients = remove_dead(clients);
+    }
+}

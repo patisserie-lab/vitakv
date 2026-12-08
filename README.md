@@ -157,6 +157,38 @@ between the two modes usually means a Vita bug, so write it up.
 There is also a fuzzer in `tests/fuzz/` that sends random commands to
 `vitakv` and to a Python reference model (`model.py`) and compares them.
 
+### Server tests
+
+```sh
+VITAC=/path/to/vitac tests/server/run_server_tests.sh
+```
+
+Starts `vitakv-server` on a free port (native and interpreter) and checks it
+over raw sockets and through `vitakv-cli`: replies, pipelining, partial
+lines, the 1 MiB line limit, several clients at once, per-connection
+transactions, server-wide snapshots, and recovery from the WAL after
+`kill -9`.
+
+## vitakv-server
+
+```sh
+vitac src/server.vita -o vitakv-server
+./vitakv-server [--host H] [--port P] [--data DIR]    # default 127.0.0.1:7379
+vitakv-cli --port 7379 PING
+```
+
+The server speaks [PROTOCOL.md](PROTOCOL.md) (v1). It serves many clients
+from one thread with `net::poll_many` and non-blocking reads and writes.
+With `--data` it replays the WAL at startup and logs every committed write
+before sending `OK`.
+
+Transactions belong to one connection. A connection inside a transaction
+works on its own copy of the store taken at its outermost `BEGIN`, so other
+clients don't see its uncommitted writes. Limitation until M4: when that
+outermost `COMMIT` succeeds, the copy replaces the committed store, so
+commits made by other connections after its `BEGIN` are lost. Avoid
+overlapping transactions from different clients until then.
+
 ## Project layout
 
 ```text
@@ -166,6 +198,10 @@ src/db.vita        snapshots and transactions
 src/store.vita     the key-value store itself
 src/persist.vita   SAVE and LOAD
 src/wal.vita       write-ahead log, recovery, COMPACT
+src/server.vita    vitakv-server: TCP, poll loop
+src/proto.vita     PROTOCOL.md v1 command handling for the server
+src/vitakv_cli.vita vitakv-cli: TCP client
+tests/server/      end-to-end server tests (raw sockets and vitakv-cli)
 tests/cases/       input/expected-output test pairs
 tests/fuzz/        random testing against a reference model
 run_tests.sh       runs every case in both modes
