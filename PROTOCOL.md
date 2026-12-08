@@ -126,6 +126,19 @@ clamped, so they never give an error.
 | `LLEN key` | `=N` (`=0` when missing) | `ERR wrong type` |
 | `LRANGE key start stop` | `*N` then the elements `start..stop`, both inclusive (`*0` when missing or empty) | `ERR wrong type`, `ERR not an integer` |
 
+### Hashes
+
+A hash maps fields to values. `HGETALL` lists fields in the order they were
+first set.
+
+| Command | Reply | Errors |
+|---|---|---|
+| `HSET key field value [field value ...]` | `=N`, the number of fields that were new | `ERR wrong type`, `ERR usage: ...` for an odd number of arguments |
+| `HGET key field` | `=value` or `NIL` | `ERR wrong type` |
+| `HDEL key field [field ...]` | `=N`, the number of fields removed | `ERR wrong type` |
+| `HGETALL key` | `*2N` then field, value, field, value, ... (`*0` when missing) | `ERR wrong type` |
+| `HLEN key` | `=N`, the number of fields (`=0` when missing) | `ERR wrong type` |
+
 ### Snapshots
 
 Snapshot ids are server-wide: a snapshot taken by one client can be read or

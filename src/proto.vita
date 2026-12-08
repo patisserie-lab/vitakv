@@ -259,6 +259,34 @@ fn do_lrange(c: Conn, sh: Shared, f: str[]) -> Out {
     }
 }
 
+// HSET k f v [f v ...] | HDEL k f [f ...]
+fn do_hash_write(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
+    ? f.len() < 3 || f[1].byte_len() == 0 || (verb == "HSET" && (f.len() < 4 || f.len() % 2 != 0)) {
+        return usage(c, sh, verb == "HSET" ? { "HSET key field value [field value ...]" }! { "HDEL key field [field ...]" });
+    }
+    write(c, sh, op_line(verb, f))
+}
+
+fn do_hget(c: Conn, sh: Shared, f: str[]) -> Out {
+    ? f.len() != 3 || f[1].byte_len() == 0 { return usage(c, sh, "HGET key field"); }
+    ops::elements(view(c, sh), f[1], "hash") => {
+        Result::Ok(h) => {
+            $at = ops::field_index(h, f[2]);
+            at < h.len() ? { out(c, sh, value(h[at + 1])) }! { out(c, sh, "NIL\n") }
+        },
+        Result::Err(e) => out(c, sh, err(e)),
+    }
+}
+
+// HGETALL k (field, value, ... as one list) | HLEN k (number of fields)
+fn do_hread(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
+    ? f.len() != 2 || f[1].byte_len() == 0 { return usage(c, sh, str::format("{} key", verb)); }
+    ops::elements(view(c, sh), f[1], "hash") => {
+        Result::Ok(h) => verb == "HLEN" ? { out(c, sh, value(str::format("{}", h.len() / 2))) }! { out(c, sh, list_reply(h)) },
+        Result::Err(e) => out(c, sh, err(e)),
+    }
+}
+
 // INCR k | DECR k | INCRBY k n | DECRBY k n
 fn do_incr(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
     $by = verb == "INCR" || verb == "DECR";
@@ -524,6 +552,11 @@ fn do_info(c: Conn, sh: Shared, clients: usize) -> Out {
         "RPOP" => do_list_write(c, sh, f, verb),
         "LLEN" => do_llen(c, sh, f),
         "LRANGE" => do_lrange(c, sh, f),
+        "HSET" => do_hash_write(c, sh, f, verb),
+        "HDEL" => do_hash_write(c, sh, f, verb),
+        "HGET" => do_hget(c, sh, f),
+        "HGETALL" => do_hread(c, sh, f, verb),
+        "HLEN" => do_hread(c, sh, f, verb),
         "COUNT" => out(c, sh, value(str::format("{}", store::size(view(c, sh))))),
         "KEYS" => do_keys(c, sh),
         "SNAPSHOT" => do_snapshot(c, sh),
