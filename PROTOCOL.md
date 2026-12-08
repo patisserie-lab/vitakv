@@ -192,7 +192,9 @@ A transaction records its writes (`SET`, `DEL`, and the store replacement of
 `BEGIN` plus the transaction's own writes. The outermost `COMMIT` applies
 those writes, in order, onto the store as it is **at commit time**, so a
 commit never undoes another connection's commit. If two transactions write the
-same key, the one that commits last wins. A nested `ROLLBACK` discards only
+same key, the one that commits last wins. `RESTORE` and `LOAD` inside a
+transaction replace the whole store when it commits, so they also drop keys
+that other clients committed after its `BEGIN`. A nested `ROLLBACK` discards only
 the writes made since its `BEGIN`; a nested `COMMIT` keeps them in the
 enclosing transaction. A client that disconnects rolls back all open
 transactions.
@@ -204,7 +206,7 @@ Not yet: a transaction does not see other clients' commits made after its
 | Command | Reply | Errors |
 |---|---|---|
 | `BEGIN` | `OK`. Transactions can nest. | |
-| `COMMIT` | `OK` | `ERR no transaction`; `ERR cannot write log` (with `--data`; the transaction stays open) |
+| `COMMIT` | `OK` | `ERR no transaction`; `ERR cannot write log` (with `--data`; the transaction stays open); `ERR cannot apply transaction` (internal error, should not happen; please report it) |
 | `ROLLBACK` | `OK` | `ERR no transaction` |
 | `DEPTH` | `=N`, open transactions on this connection | |
 
