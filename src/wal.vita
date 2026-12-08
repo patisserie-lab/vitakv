@@ -148,6 +148,12 @@ fn put(w: Wal, path: str, text: str) -> bool {
     * i: (w.base + 1)..(base + 1) {
         file::remove_file(seg_path(w, i));
     }
+    // walio stages writes in `<path>.walio-tmp`; a crash before the rename
+    // can leave one behind for the next segment or the snapshot.
+    ? w.walio {
+        file::remove_file(str::format("{}.walio-tmp", seg_path(w, w.next)));
+        file::remove_file(str::format("{}.walio-tmp", snap_path(w)));
+    }
     w.base = base;
     Result::Ok(w)
 }

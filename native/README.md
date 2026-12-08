@@ -24,3 +24,10 @@ A pure build rejects `--wal-backend=walio` with exit 2.
 
 Tests: `WALIO=1 ./run_tests.sh` does all of that and adds
 `--wal-backend=walio` to every case that uses `--data`.
+
+Replies: `err` means the file was not changed. If the rename worked but the
+directory fsync failed, walio replies `ok nosync <reason>`: the record is
+there (and will be replayed), so vitakv counts it as written and prints a
+warning on stderr. `tests/walio/dirsync.sh` checks this with an `LD_PRELOAD`
+shim that makes directory fsync fail. `COMPACT` removes stale
+`*.walio-tmp` files left by a crash before the rename.

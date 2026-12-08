@@ -1,7 +1,7 @@
 // Default WAL backend hook: pure vita, no C. A walio build replaces this
 // planet with native/walback.vita (see native/README.md). The swap is done
 // at build time because a native build links every c::text symbol even when
-// the call is never reached (VN-025).
+// the call is never reached (VN-026).
 #stdlib::file;
 
 @fn available() -> bool { false }

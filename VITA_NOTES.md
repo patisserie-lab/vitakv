@@ -61,6 +61,7 @@ here; each entry is a self-contained report so it can be fixed later.
 | VN-023 | missing feature | low | build | Enum variants carry only one payload | [#23](https://github.com/phosphorus-lab/vita/issues/23) | fixed in 41a15b3 |
 | VN-024 | missing feature | high | both | No file append, open handle, readdir or fsync, so a WAL cannot be durable against power loss | [#24](https://github.com/phosphorus-lab/vita/issues/24) (fsync), [#25](https://github.com/phosphorus-lab/vita/issues/25) (append, handles, listing) | open on 41a15b3 |
 | VN-025 | missing feature | medium | both | `file::read` terminates on non-UTF-8 content; no byte-level or fallible read | [#26](https://github.com/phosphorus-lab/vita/issues/26) | open on 41a15b3 |
+| VN-026 | surprising behavior | low | native | Native build links every `c::text` symbol, even unreachable ones; interpreter needs no `--c-lib` | [#27](https://github.com/phosphorus-lab/vita/issues/27) | open on 41a15b3 |
 | VN-027 | confusing error | low | CLI | `vitac run/check` options before the source path are misread; the error names the option's value | [#28](https://github.com/phosphorus-lab/vita/issues/28) | open on 41a15b3 |
 
 ## Entries
@@ -528,6 +529,18 @@ here; each entry is a self-contained report so it can be fixed later.
 - Status: still reproduces on 41a15b3.
 - Workaround (vitakv M1): WAL records and the snapshot store their payload hex-encoded, so the files are plain ASCII and a truncated record still reads as UTF-8. A disk error that writes a byte >= 0x80 into a log file still stops vitakv at startup with the message above instead of dropping the damaged record.
 
+### VN-026: Native build links every `c::text` symbol, even unreachable ones
+- Category: tooling / FFI
+- Severity: low (forces build-time selection of C backends)
+- Vita commit: 41a15b36db27ffeec5bbe2d185a69c14036a0f76
+- Mode: native only
+- Found by: Éclair
+- Issue: [phosphorus-lab/vita#27](https://github.com/phosphorus-lab/vita/issues/27)
+- Repro: a program with `c::text("wal_write", x)` behind a runtime flag that is false. `vitac run prog.vita` works without `--c-lib`; `vitac prog.vita -o p` fails at link: `undefined reference to 'vita_text_wal_write'` (`clang failed with exit status: 1`).
+- Expected: either both modes need `--c-lib`, or the native symbol is weak (codegen already emits `extern_weak` for other promises) and fails only when called.
+- Actual: interpreter and native disagree; a runtime-optional C backend cannot be linked out.
+- Workaround (vitakv): the C call lives in its own planet. `src/walback.vita` is pure vita; a walio build copies `native/walback.vita` over it and passes `--c-lib` (`WALIO=1 ./run_tests.sh`).
+
 ### VN-027: `vitac run` options before the source path are misread, and the error names the wrong word
 - Category: confusing error
 - Severity: low
@@ -560,15 +573,3 @@ here; each entry is a self-contained report so it can be fixed later.
 - No `as` casts, but checked `T::from(value)` conversions exist since 41a15b3 (VN-009, VN-021, [#21](https://github.com/phosphorus-lab/vita/issues/21)). Numeric range loops `* i: a..b` exist since 41a15b3 (VN-022, [#22](https://github.com/phosphorus-lab/vita/issues/22)).
 - Unsuffixed float literals are f32 (VN-013).
 - Stdlib collection methods preserve snapshots since 41a15b3. Module-level mutators and shared receivers `(&map).put(...)` still update through aliases, and the README documents that (VN-012, [#17](https://github.com/phosphorus-lab/vita/issues/17)).
-
-### VN-026: Native build links every `c::text` symbol, even unreachable ones
-- Category: tooling / FFI
-- Severity: low (forces build-time selection of C backends)
-- Vita commit: 41a15b36db27ffeec5bbe2d185a69c14036a0f76
-- Mode: native only
-- Found by: Éclair
-- Issue: not filed (lead asked to record only)
-- Repro: a program with `c::text("wal_write", x)` behind a runtime flag that is false. `vitac run prog.vita` works without `--c-lib`; `vitac prog.vita -o p` fails at link: `undefined reference to 'vita_text_wal_write'` (`clang failed with exit status: 1`).
-- Expected: either both modes need `--c-lib`, or the native symbol is weak (codegen already emits `extern_weak` for other promises) and fails only when called.
-- Actual: interpreter and native disagree; a runtime-optional C backend cannot be linked out.
-- Workaround (vitakv): the C call lives in its own planet. `src/walback.vita` is pure vita; a walio build copies `native/walback.vita` over it and passes `--c-lib` (`WALIO=1 ./run_tests.sh`).

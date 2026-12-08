@@ -40,7 +40,7 @@ if [ "${WALIO:-0}" = 1 ]; then
     echo "walio build FAILED:"; cat "$WORK/walio.log"; exit 2
   fi
   clib=(--c-lib "$WORK/libwalio.so")
-  # Build from a copy of src/ with the walio backend planet swapped in (VN-025).
+  # Build from a copy of src/ with the walio backend planet swapped in (VN-026).
   cp -r "$ROOT/src" "$WORK/src" && cp "$ROOT/native/walback.vita" "$WORK/src/walback.vita"
   SRC="$WORK/src"
   echo "wal backend: walio"
