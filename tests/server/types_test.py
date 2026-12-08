@@ -246,7 +246,59 @@ def test_hashes(args):
     c.close()
     srv.stop()
 
-SECTIONS = {"incr": test_incr, "lists": test_lists, "hashes": test_hashes}
+# ---- sets (#29) -----------------------------------------------------------
+
+def test_sets(args):
+    data = tempfile.mkdtemp(prefix="vkv-types-set-")
+    srv = Server(args.server, data)
+    a, b = Conn(srv.port), Conn(srv.port)
+    check("sadd new", a.cmd("SADD\tz\tx\ty\tx"), "=2\n")
+    check("sadd some existing", a.cmd("SADD\tz\ty\tw"), "=1\n")
+    check("smembers (insertion order)", b.cmd("SMEMBERS\tz"), "*3\n=x\n=y\n=w\n")
+    check("smembers missing", b.cmd("SMEMBERS\tnope"), "*0\n")
+    check("scard", b.cmd("SCARD\tz"), "=3\n")
+    check("scard missing", b.cmd("SCARD\tnope"), "=0\n")
+    check("sismember yes", b.cmd("SISMEMBER\tz\ty"), "=1\n")
+    check("sismember no", b.cmd("SISMEMBER\tz\tq"), "=0\n")
+    check("sismember missing key", b.cmd("SISMEMBER\tnope\tq"), "=0\n")
+    check("type set", b.cmd("TYPE\tz"), "=set\n")
+    check("srem", a.cmd("SREM\tz\ty\tq"), "=1\n")
+    check("srem none", a.cmd("SREM\tz\tq"), "=0\n")
+    check("after srem", b.cmd("SMEMBERS\tz"), "*2\n=x\n=w\n")
+    check("empty member", a.cmd("SADD\tz\t"), "=1\n")
+    check("sismember empty", b.cmd("SISMEMBER\tz\t"), "=1\n")
+    a.cmd("SADD\tgone\tm")
+    check("srem last", a.cmd("SREM\tgone\tm"), "=1\n")
+    check("empty set deleted", b.cmd("TYPE\tgone"), "=none\n")
+    check("sadd usage", a.cmd("SADD\tz"), "ERR usage: SADD key member [member ...]\n")
+    check("sismember usage", a.cmd("SISMEMBER\tz"), "ERR usage: SISMEMBER key member\n")
+    a.cmd("SET\ts\tv"); a.cmd("HSET\th\tf\tv")
+    for cmd in ["SADD\ts\tm", "SREM\ts\tm", "SISMEMBER\ts\tm", "SMEMBERS\ts", "SCARD\ts", "SADD\th\tm"]:
+        check(f"wrong type: {cmd.split(chr(9))[0]} on {cmd.split(chr(9))[1]}", a.cmd(cmd), "ERR wrong type\n")
+    for cmd in ["GET\tz", "RPUSH\tz\tx", "HGET\tz\tx", "INCR\tz"]:
+        check(f"wrong type: {cmd.split(chr(9))[0]} on set", a.cmd(cmd), "ERR wrong type\n")
+
+    # Transactions: SADDs from two txns both survive; SREM re-runs too.
+    a.cmd("BEGIN"); b.cmd("BEGIN")
+    a.cmd("SADD\tt\tA"); b.cmd("SADD\tt\tB")
+    a.cmd("COMMIT"); b.cmd("COMMIT")
+    check("txn: both members", a.cmd("SMEMBERS\tt"), "*2\n=A\n=B\n")
+    a.cmd("BEGIN"); a.cmd("SREM\tt\tA"); a.cmd("BEGIN"); a.cmd("SADD\tt\tC"); a.cmd("ROLLBACK")
+    b.cmd("SADD\tt\tD")
+    a.cmd("COMMIT")
+    check("txn: nested rollback + other commit kept", b.cmd("SMEMBERS\tt"), "*2\n=B\n=D\n")
+    for i in range(40):
+        a.cmd(f"SADD\tbig\tm{i}\tm{i + 1}")
+    a.cmd("SREM\tbig\tm7")
+    a.close(); b.close()
+    srv = durability("sets", args, srv, data)
+    c = Conn(srv.port)
+    check("sets after restart", c.cmd("SCARD\tbig"), "=40\n")
+    check("sismember after restart", c.cmd("SISMEMBER\tbig\tm7"), "=0\n")
+    c.close()
+    srv.stop()
+
+SECTIONS = {"incr": test_incr, "lists": test_lists, "hashes": test_hashes, "sets": test_sets}
 
 def main():
     ap = argparse.ArgumentParser()
