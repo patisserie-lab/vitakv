@@ -61,6 +61,7 @@ here; each entry is a self-contained report so it can be fixed later.
 | VN-023 | missing feature | low | build | Enum variants carry only one payload | [#23](https://github.com/phosphorus-lab/vita/issues/23) | fixed in 41a15b3 |
 | VN-024 | missing feature | high | both | No file append, open handle, readdir or fsync, so a WAL cannot be durable against power loss | [#24](https://github.com/phosphorus-lab/vita/issues/24) (fsync), [#25](https://github.com/phosphorus-lab/vita/issues/25) (append, handles, listing) | open on 41a15b3 |
 | VN-025 | missing feature | medium | both | `file::read` terminates on non-UTF-8 content; no byte-level or fallible read | [#26](https://github.com/phosphorus-lab/vita/issues/26) | open on 41a15b3 |
+| VN-027 | confusing error | low | CLI | `vitac run/check` options before the source path are misread; the error names the option's value | [#28](https://github.com/phosphorus-lab/vita/issues/28) | open on 41a15b3 |
 
 ## Entries
 
@@ -526,6 +527,27 @@ here; each entry is a self-contained report so it can be fixed later.
 - Actual: `vita: file is not valid UTF-8 'bad': Invalid or incomplete multibyte or wide character`, exit 1, in the interpreter and native `-O0`/`-O2`. `after` is never printed.
 - Status: still reproduces on 41a15b3.
 - Workaround (vitakv M1): WAL records and the snapshot store their payload hex-encoded, so the files are plain ASCII and a truncated record still reads as UTF-8. A disk error that writes a byte >= 0x80 into a log file still stops vitakv at startup with the message above instead of dropping the damaged record.
+
+### VN-027: `vitac run` options before the source path are misread, and the error names the wrong word
+- Category: confusing error
+- Severity: low
+- Vita commit: 41a15b36db27ffeec5bbe2d185a69c14036a0f76
+- Mode: CLI (`vitac run`, also `check`/`ir`/`proofs`, which share the parser)
+- Found by: Macaron (while running the kill -9 harness on the walio backend, PR #41)
+- Issue: https://github.com/phosphorus-lab/vita/issues/28 (filed 2026-12-08)
+- Repro:
+  ```sh
+  echo 'fn main() {}' > e.vita
+  vitac run --c-lib ./libwalio.so e.vita; echo $?   # vita: unsupported option `./libwalio.so`, 2
+  vitac run --fuel 100 e.vita; echo $?               # vita: unsupported option `100`, 2
+  vitac run e.vita --c-lib ./libwalio.so; echo $?    # 0
+  vitac run e.vita --fuel 100; echo $?               # 0
+  vitac --c-lib ./libwalio.so e.vita -o e; echo $?   # 0 (the build form accepts options first)
+  ```
+- Expected: options accepted before or after the source path, like the native build form (`vitac [options] <file.vita>`) and most compilers. If the order is fixed on purpose, an error such as `expected the source path after 'run', got option --c-lib`.
+- Actual: `execute_hosted_cli` (src/driver.rs) always takes `arguments[1]`, the word right after the command, as the source path, so `--c-lib` becomes the "file" and its value is reported as an unknown option. The message points at the library path, which looks fine, so the real cause (order) is hard to guess. Exit 2.
+- Status: reproduces on 41a15b3.
+- Workaround: always write the source path right after `run`: `vitac run file.vita [--fuel N] [--c-lib LIB] -- args`. `run_tests.sh` and `tests/crash/run_crash.sh` already do.
 
 ## Missing features that are not bugs (seen while building vitakv)
 
