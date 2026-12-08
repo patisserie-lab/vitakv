@@ -63,6 +63,8 @@ here; each entry is a self-contained report so it can be fixed later.
 | VN-025 | missing feature | medium | both | `file::read` terminates on non-UTF-8 content; no byte-level or fallible read | [#26](https://github.com/phosphorus-lab/vita/issues/26) | open on 41a15b3 |
 | VN-026 | surprising behavior | low | native | Native build links every `c::text` symbol, even unreachable ones; interpreter needs no `--c-lib` | [#27](https://github.com/phosphorus-lab/vita/issues/27) | open on 41a15b3 |
 | VN-027 | confusing error | low | CLI | `vitac run/check` options before the source path are misread; the error names the option's value | [#28](https://github.com/phosphorus-lab/vita/issues/28) | open on 41a15b3 |
+| VN-028 | slow | low | both | `bytes::Bytes::find` is a byte-by-byte vita loop: 1 MiB scan ~1.4 s interpreted, ~40 ms native (`str` search is instant) | — | open on 41a15b3 |
+| VN-029 | missing feature | low | both | No checked/overflowing integer arithmetic API: overflow always terminates (exit 70), so callers must pre-check bounds | — | open on 41a15b3 |
 
 ## Entries
 
@@ -562,6 +564,45 @@ here; each entry is a self-contained report so it can be fixed later.
 - Status: reproduces on 41a15b3.
 - Workaround: always write the source path right after `run`: `vitac run file.vita [--fuel N] [--c-lib LIB] -- args`. `run_tests.sh` and `tests/crash/run_crash.sh` already do.
 
+
+### VN-028: `bytes::Bytes::find` is a byte-by-byte vita loop
+- Category: slow
+- Severity: low
+- Vita commit: 41a15b36db27ffeec5bbe2d185a69c14036a0f76
+- Mode: both (much worse under `vitac run`)
+- Found by: Croissant (vitakv-server's 1 MiB line test timing out in CI under the interpreter)
+- Repro:
+  ```vita
+  #stdlib::bytes;
+  #stdlib::io;
+  #stdlib::string;
+  #stdlib::time;
+  fn main() {
+      $s = "x";
+      * s.byte_len() < 1048576 { s = str::format("{}{}", s, s); }
+      $b = bytes::Bytes::from_utf8(s);
+      $t = time::monotonic_ns();
+      $miss = b.find(bytes::Bytes::from_utf8("\n")).is_err();
+      $t2 = time::monotonic_ns();
+      $c = s.contains("\n");
+      $t3 = time::monotonic_ns();
+      io::writeln(str::format("find {} ms ({}), contains {} ms ({})", (t2 - t) / 1000000i64, miss, (t3 - t2) / 1000000i64, c));
+  }
+  ```
+- Expected: about as fast as `str` search, which uses the runtime's `find_text`.
+- Actual: `vitac run`: `find 1402 ms`; native `-O2`: `find 41 ms`; `contains 0 ms` in both. `planets/bytes/src/search.vita` calls `compare` (one `octets::read` per byte) at every position.
+- Workaround (vitakv, #59): the server only searches a newly received chunk for a newline, not the whole buffered line, so a 1 MiB request costs one scan instead of one per chunk (19 s → 3.7 s under `vitac run`).
+
+### VN-029: No checked or overflowing integer arithmetic API
+- Category: missing feature
+- Severity: low
+- Vita commit: 41a15b36db27ffeec5bbe2d185a69c14036a0f76
+- Mode: both
+- Found by: Croissant (M3 `INCR`, #27)
+- Repro: `$a = 9223372036854775807i64; $b = a + 1i64;` stops with `vita: integer overflow at ...`, exit 70. There is no `checked_add`/`overflowing_add`-style function returning a `Result` (searched `runtime/` and `planets/`).
+- Expected: a way to detect overflow without terminating, for code that must turn it into an error reply (Redis-style `INCR` overflow).
+- Actual: arithmetic is always checked-and-fatal (as LANGUAGE.md documents), so a server that adds untrusted numbers dies on overflow unless it pre-checks.
+- Workaround (vitakv): `ops::add_checked` compares against `max_i64() - b` / `min_i64() - b` before adding; `EXPIRE` checks `d > (max - now) / 1000` before multiplying.
 ## Missing features that are not bugs (seen while building vitakv)
 
 - No `str` concatenation operator: `"a" + "b"` -> `Add is not defined for str`. Use `str::format("{}{}", a, b)`.
