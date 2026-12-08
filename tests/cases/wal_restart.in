@@ -1,0 +1,6 @@
+SET a 1
+SET b two words
+SET u héllo ✓
+SET t tab	here
+DEL a
+COUNT
