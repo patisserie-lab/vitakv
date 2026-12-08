@@ -178,7 +178,7 @@ restored by any other.
 
 | Command | Reply | Errors |
 |---|---|---|
-| `SNAPSHOT` | `=id` (1, 2, 3, ...) | |
+| `SNAPSHOT` | `=id` (1, 2, 3, ...) | `ERR snapshot in transaction` |
 | `SGET id key` | `=value` or `NIL` | `ERR bad snapshot id`, `ERR no such snapshot` |
 | `RESTORE id` | `OK` | `ERR bad snapshot id`, `ERR no such snapshot` |
 
@@ -187,15 +187,18 @@ restored by any other.
 Transactions belong to one connection. Other clients never see another
 connection's open transaction.
 
-A transaction records its writes (`SET`, `DEL`, and the store replacement of
+A transaction records its write commands (including the store replacement of
 `RESTORE`/`LOAD`) in order. Inside it, reads see the store as of the outermost
 `BEGIN` plus the transaction's own writes. The outermost `COMMIT` applies
 those writes, in order, onto the store as it is **at commit time**, so a
 commit never undoes another connection's commit. If two transactions write the
-same key, the one that commits last wins. A nested `ROLLBACK` discards only
+same key, the one that commits last wins. `RESTORE` and `LOAD` inside a
+transaction replace the whole store when it commits, so they also drop keys
+that other clients committed after its `BEGIN`. A nested `ROLLBACK` discards only
 the writes made since its `BEGIN`; a nested `COMMIT` keeps them in the
 enclosing transaction. A client that disconnects rolls back all open
-transactions.
+transactions. `SNAPSHOT` is refused inside a transaction, because snapshot ids
+are server-wide and would let other clients read uncommitted writes.
 
 Not yet: a transaction does not see other clients' commits made after its
 `BEGIN`, and there is no conflict detection. Snapshot isolation and
@@ -204,7 +207,7 @@ Not yet: a transaction does not see other clients' commits made after its
 | Command | Reply | Errors |
 |---|---|---|
 | `BEGIN` | `OK`. Transactions can nest. | |
-| `COMMIT` | `OK` | `ERR no transaction`; `ERR cannot write log` (with `--data`; the transaction stays open) |
+| `COMMIT` | `OK` | `ERR no transaction`; `ERR cannot write log` (with `--data`; the transaction stays open); or the error of a write that fails at commit time (see above; nothing is applied and the transaction stays open) |
 | `ROLLBACK` | `OK` | `ERR no transaction` |
 | `DEPTH` | `=N`, open transactions on this connection | |
 
