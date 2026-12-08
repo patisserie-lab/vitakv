@@ -184,7 +184,7 @@ fn remove_dead(cs: Client[]) -> Client[] {
     * c: cs { ? !c.dead { n += 1; } }
     ? n == cs.len() { return cs; }
     $out: Client[] = [Client { s = net::TcpStream { handle = 0 }, input = empty_bytes(), output = empty_bytes(),
-                               conn = proto::Conn { db = db::Db::new() }, close_after_write = false, dead = true }; n];
+                               conn = proto::Conn::blank(), close_after_write = false, dead = true }; n];
     $w: usize = 0;
     * c: cs { ? !c.dead { out[w] = c; w += 1; } }
     out
@@ -217,7 +217,7 @@ fn main() {
     $port = listener.local_port() => { Result::Ok(p) => p, Result::Err(_) => o.port };
     process::error(str::format("vitakv-server: listening on {}:{}", o.host, port));
     $clients: Client[] = [Client { s = net::TcpStream { handle = 0 }, input = empty_bytes(), output = empty_bytes(),
-                                   conn = proto::Conn { db = db::Db::new() }, close_after_write = false, dead = true }; 0];
+                                   conn = proto::Conn::blank(), close_after_write = false, dead = true }; 0];
     * true {
         $n = clients.len();
         $socks: i64[] = [0; n + 1];
@@ -239,7 +239,7 @@ fn main() {
                                 net::TcpAttempt::WouldBlock => { more = false; },
                                 net::TcpAttempt::Ready(s) => {
                                     $nc: Client[] = [Client { s = net::TcpStream { handle = 0 }, input = empty_bytes(), output = empty_bytes(),
-                                                              conn = proto::Conn { db = db::Db::new() }, close_after_write = false, dead = true }; n + 1];
+                                                              conn = proto::Conn::blank(), close_after_write = false, dead = true }; n + 1];
                                     * i: 0usize..n { nc[i] = clients[i]; }
                                     nc[n] = Client { s = s, input = empty_bytes(), output = empty_bytes(),
                                                      conn = proto::Conn::new(sh), close_after_write = false, dead = false };

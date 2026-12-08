@@ -97,21 +97,48 @@ fn check_body(len_text: str, sum_text: str, body: str) -> Result<str, str> {
 @fn del_payload(key: str) -> str { str::format("DEL\t{}", key) }
 @fn state_payload(s: store::Store) -> str { str::format("STATE\n{}", persist::encode(s)) }
 
+// One operation of a transaction record: `SET<TAB>k<TAB>v`, `DEL<TAB>k` or
+// `CLEAR` (drop every key; used for RESTORE/LOAD inside a transaction).
+fn apply_op(s: store::Store, op: str) -> Result<store::Store, str> {
+    ? op == "CLEAR" { return Result::Ok(store::Store::empty()); }
+    ? !op.contains("\t") { return Result::Err("bad payload"); }
+    $verb = op.before("\t");
+    $rest = op.after("\t");
+    verb => {
+        "SET" => rest.contains("\t") ? {
+            Result::Ok(store::put(s, rest.before("\t"), rest.after("\t")))
+        }! { Result::Err("bad payload") },
+        "DEL" => Result::Ok(store::delete(s, rest)),
+        _ => Result::Err("bad payload"),
+    }
+}
+
+// Applies newline-separated operations in order (a transaction's write-set).
+// DEL of a missing key is a no-op, so a write-set can be applied onto a
+// store that changed after the transaction began.
+@fn apply_ops(s: store::Store, ops: str) -> Result<store::Store, str> {
+    $cur = s;
+    $bad = false;
+    * line: ops.split("\n") {
+        ? !bad && line.byte_len() > 0 {
+            apply_op(cur, line) => {
+                Result::Ok(next) => { cur = next; },
+                Result::Err(_) => { bad = true; },
+            };
+        }
+    }
+    bad ? { Result::Err("bad payload") }! { Result::Ok(cur) }
+}
+
+// A whole transaction as ONE record, so it is replayed all or nothing.
+@fn txn_payload(ops: str) -> str { str::format("TXN\n{}", ops) }
+
 // Applies one payload to `s`.
 @fn apply(s: store::Store, payload: str) -> Result<store::Store, str> {
     payload.starts("STATE\n") ? {
         persist::decode(payload.after("\n"))
     }! {
-        $verb = payload.before("\t");
-        $rest = payload.after("\t");
-        ? !payload.contains("\t") { return Result::Err("bad payload"); }
-        verb => {
-            "SET" => rest.contains("\t") ? {
-                Result::Ok(store::put(s, rest.before("\t"), rest.after("\t")))
-            }! { Result::Err("bad payload") },
-            "DEL" => Result::Ok(store::delete(s, rest)),
-            _ => Result::Err("bad payload"),
-        }
+        payload.starts("TXN\n") ? { apply_ops(s, payload.after("\n")) }! { apply_op(s, payload) }
     }
 }
 
