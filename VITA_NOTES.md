@@ -59,9 +59,9 @@ here; each entry is a self-contained report so it can be fixed later.
 | VN-021 | missing feature | low | build | No numeric conversion between integer types (`as` casts) | [#21](https://github.com/phosphorus-lab/vita/issues/21) | fixed in 41a15b3 (`T::from`, checked) |
 | VN-022 | missing feature | low | build | No range iteration (`0..n`) | [#22](https://github.com/phosphorus-lab/vita/issues/22) | fixed in 41a15b3 (`* i: a..b`) |
 | VN-023 | missing feature | low | build | Enum variants carry only one payload | [#23](https://github.com/phosphorus-lab/vita/issues/23) | fixed in 41a15b3 |
-| VN-024 | missing feature | high | both | No file append, open handle, readdir or fsync, so a WAL cannot be durable against power loss | not filed (reported to lead) | open on 41a15b3 |
-| VN-025 | missing feature | medium | both | `file::read` terminates on non-UTF-8 content; no byte-level or fallible read | not filed (reported to lead) | open on 41a15b3 |
-| VN-027 | confusing error | low | CLI | `vitac run/check` options before the source path are misread; the error names the option's value | not filed (reported to lead) | open on 41a15b3 |
+| VN-024 | missing feature | high | both | No file append, open handle, readdir or fsync, so a WAL cannot be durable against power loss | [#24](https://github.com/phosphorus-lab/vita/issues/24) (fsync), [#25](https://github.com/phosphorus-lab/vita/issues/25) (append, handles, listing) | open on 41a15b3 |
+| VN-025 | missing feature | medium | both | `file::read` terminates on non-UTF-8 content; no byte-level or fallible read | [#26](https://github.com/phosphorus-lab/vita/issues/26) | open on 41a15b3 |
+| VN-027 | confusing error | low | CLI | `vitac run/check` options before the source path are misread; the error names the option's value | [#28](https://github.com/phosphorus-lab/vita/issues/28) | open on 41a15b3 |
 
 ## Entries
 
@@ -498,12 +498,13 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: 41a15b36db27ffeec5bbe2d185a69c14036a0f76
 - Mode: both
 - Found by: Croissant
-- Issue: not filed (lead asked to record only)
+- Issue: fsync: https://github.com/phosphorus-lab/vita/issues/24; append, open handles and directory listing: https://github.com/phosphorus-lab/vita/issues/25 (both enhancement, filed 2026-12-08)
 - Repro: look for any of these in `#stdlib::file` (planets/file/src/lib.vita) and the host services (runtime/bootstrap/host_services.vita). The only writers are `create` (O_EXCL), `write` and `try_write` (temp file + rename). There is no `append`, no way to open a file and keep writing to it, no directory listing, and no `fsync`/`fdatasync`. `replace_impl` writes the temp file and renames it without syncing the file or its directory.
 - Expected: an append-mode handle, `fsync` on a file (and its directory), and a way to list a directory. A write-ahead log needs all three.
 - Actual: none exist. `#stdlib::net`, `sync` and `thread` are fine, so this is only file I/O.
 - Status: still missing on 41a15b3.
 - Workaround (vitakv M1, src/wal.vita): the log is segmented, one file per record (`DIR/wal-<20-digit seq>`), each written with `file::try_write`. Recovery probes names in sequence order instead of listing the directory. Because rename is atomic, a record is never half-visible after `kill -9`, and an OK'd write survives a process crash (the page cache survives). **It does not survive power loss or a kernel crash**: nothing is synced, so the ROADMAP rule "sync the WAL before replying OK" cannot be met until Vita has `fsync`. Other costs: one file plus one temporary directory create/rename per write, so writes are slow and the data dir fills with files until `COMPACT`. A process killed mid-write can leave a `.vita-XXXXXX` staging directory in the data dir.
+- Opt-in workaround (Éclair, PR #41, not merged yet): `native/walio.c` is a C callback that writes a temp file, fsyncs it, renames it and fsyncs the directory. It is selected at build time and with `--wal-backend=walio`. See VN-026 for why it is build-time. Review found that a failure of the directory fsync after the rename is reported as an error although the record is already on disk.
 
 ### VN-025: `file::read` terminates on non-UTF-8 content
 - Category: missing feature
@@ -511,7 +512,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: 41a15b36db27ffeec5bbe2d185a69c14036a0f76
 - Mode: both
 - Found by: Croissant
-- Issue: not filed (lead asked to record only)
+- Issue: https://github.com/phosphorus-lab/vita/issues/26 (enhancement, filed 2026-12-08)
 - Repro:
   ```sh
   printf 'ok\xff' > bad
@@ -533,7 +534,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: 41a15b36db27ffeec5bbe2d185a69c14036a0f76
 - Mode: CLI (`vitac run`, also `check`/`ir`/`proofs`, which share the parser)
 - Found by: Macaron (while running the kill -9 harness on the walio backend, PR #41)
-- Issue: not filed (lead asked to record only)
+- Issue: https://github.com/phosphorus-lab/vita/issues/28 (filed 2026-12-08)
 - Repro:
   ```sh
   echo 'fn main() {}' > e.vita
