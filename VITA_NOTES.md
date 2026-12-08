@@ -59,6 +59,8 @@ here; each entry is a self-contained report so it can be fixed later.
 | VN-021 | missing feature | low | build | No numeric conversion between integer types (`as` casts) | [#21](https://github.com/phosphorus-lab/vita/issues/21) | fixed in 41a15b3 (`T::from`, checked) |
 | VN-022 | missing feature | low | build | No range iteration (`0..n`) | [#22](https://github.com/phosphorus-lab/vita/issues/22) | fixed in 41a15b3 (`* i: a..b`) |
 | VN-023 | missing feature | low | build | Enum variants carry only one payload | [#23](https://github.com/phosphorus-lab/vita/issues/23) | fixed in 41a15b3 |
+| VN-024 | missing feature | high | both | No file append, open handle, readdir or fsync, so a WAL cannot be durable against power loss | not filed (reported to lead) | open on 41a15b3 |
+| VN-025 | missing feature | medium | both | `file::read` terminates on non-UTF-8 content; no byte-level or fallible read | not filed (reported to lead) | open on 41a15b3 |
 
 ## Entries
 
@@ -489,12 +491,48 @@ here; each entry is a self-contained report so it can be fixed later.
 - Actual (on 751d908): `an enum variant takes one payload; put multiple fields in a struct`, exit 2. Workaround: wrap the fields in a struct. vitakv does this for transaction frames and snapshot entries.
 - Status: fixed in 41a15b3. `enum E { A, B(i32, i32) }` compiles, `E::B(2, 3)` constructs it, and `E::B(x, y) => x + y` prints `5` in the interpreter and native `-O0`/`-O2`.
 
+### VN-024: No file append, open handle, readdir or fsync
+- Category: missing feature
+- Severity: high (blocks real crash safety for vitakv v2 M1)
+- Vita commit: 41a15b36db27ffeec5bbe2d185a69c14036a0f76
+- Mode: both
+- Found by: Croissant
+- Issue: not filed (lead asked to record only)
+- Repro: look for any of these in `#stdlib::file` (planets/file/src/lib.vita) and the host services (runtime/bootstrap/host_services.vita). The only writers are `create` (O_EXCL), `write` and `try_write` (temp file + rename). There is no `append`, no way to open a file and keep writing to it, no directory listing, and no `fsync`/`fdatasync`. `replace_impl` writes the temp file and renames it without syncing the file or its directory.
+- Expected: an append-mode handle, `fsync` on a file (and its directory), and a way to list a directory. A write-ahead log needs all three.
+- Actual: none exist. `#stdlib::net`, `sync` and `thread` are fine, so this is only file I/O.
+- Status: still missing on 41a15b3.
+- Workaround (vitakv M1, src/wal.vita): the log is segmented, one file per record (`DIR/wal-<20-digit seq>`), each written with `file::try_write`. Recovery probes names in sequence order instead of listing the directory. Because rename is atomic, a record is never half-visible after `kill -9`, and an OK'd write survives a process crash (the page cache survives). **It does not survive power loss or a kernel crash**: nothing is synced, so the ROADMAP rule "sync the WAL before replying OK" cannot be met until Vita has `fsync`. Other costs: one file plus one temporary directory create/rename per write, so writes are slow and the data dir fills with files until `COMPACT`. A process killed mid-write can leave a `.vita-XXXXXX` staging directory in the data dir.
+
+### VN-025: `file::read` terminates on non-UTF-8 content
+- Category: missing feature
+- Severity: medium
+- Vita commit: 41a15b36db27ffeec5bbe2d185a69c14036a0f76
+- Mode: both
+- Found by: Croissant
+- Issue: not filed (lead asked to record only)
+- Repro:
+  ```sh
+  printf 'ok\xff' > bad
+  cat > r.vita <<'V'
+  #stdlib::file;
+  #stdlib::io;
+  fn main() { io::writeln(file::read("bad")); io::writeln("after"); }
+  V
+  vitac run r.vita; echo $?
+  ```
+- Expected: a fallible read (`try_read -> Result<str, str>`) or a byte read (`read_bytes -> bytes::Buffer`), so a program can reject a damaged file itself.
+- Actual: `vita: file is not valid UTF-8 'bad': Invalid or incomplete multibyte or wide character`, exit 1, in the interpreter and native `-O0`/`-O2`. `after` is never printed.
+- Status: still reproduces on 41a15b3.
+- Workaround (vitakv M1): WAL records and the snapshot store their payload hex-encoded, so the files are plain ASCII and a truncated record still reads as UTF-8. A disk error that writes a byte >= 0x80 into a log file still stops vitakv at startup with the message above instead of dropping the damaged record.
+
 ## Missing features that are not bugs (seen while building vitakv)
 
 - No `str` concatenation operator: `"a" + "b"` -> `Add is not defined for str`. Use `str::format("{}{}", a, b)`.
 - Arrays have a fixed length and no push/append; growing means allocating `[x; n + 1]` and copying (vitakv's `store.put`).
 - Enum variants can carry several values since 41a15b3 (VN-002, VN-023, [#23](https://github.com/phosphorus-lab/vita/issues/23)).
 - `Result` has `unwrap()`, and since 41a15b3 `is_ok()`, `is_err()` and `unwrap_or()` (VN-007, VN-020, [#20](https://github.com/phosphorus-lab/vita/issues/20)). `unwrap_or` evaluates its default eagerly.
+- No file append, open handle, readdir or fsync (VN-024), and `file::read` cannot read non-UTF-8 files without terminating (VN-025).
 - `file::read` and `file::write` still terminate the program on failure (documented). Use `file::is_file` before `read`, and `file::try_write` when a failed write should be recoverable.
 - No `as` casts, but checked `T::from(value)` conversions exist since 41a15b3 (VN-009, VN-021, [#21](https://github.com/phosphorus-lab/vita/issues/21)). Numeric range loops `* i: a..b` exist since 41a15b3 (VN-022, [#22](https://github.com/phosphorus-lab/vita/issues/22)).
 - Unsuffixed float literals are f32 (VN-013).

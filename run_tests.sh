@@ -2,6 +2,16 @@
 # Runs every tests/cases/NAME.in through vitakv twice (interpreter, native)
 # and checks both outputs against NAME.out and against each other.
 #
+# Multi-phase cases (restart tests for the WAL): NAME.in2, NAME.in3, ... run
+# after NAME.in as separate processes in the same scratch dir, and their
+# stdout is concatenated before comparing with NAME.out.
+#   NAME.args     arguments for every phase (e.g. `--data data`)
+#   NAME.preK.sh  shell script run in the scratch dir before phase K
+#                 (e.g. to truncate or corrupt a log file)
+#   NAME.err      optional expected stderr (all phases concatenated)
+#   NAME.rc       optional expected exit codes, e.g. ` 0 1` for two phases
+# A preK.sh script's stdout is added to the output (e.g. `ls data`).
+#
 #   VITAC=/path/to/vitac ./run_tests.sh [case-name ...]
 #
 # Exit status is 0 only when every case passes in both modes.
@@ -33,12 +43,28 @@ pass=0; fail=0
 for name in "${names[@]}"; do
   in="$ROOT/tests/cases/$name.in"; want="$ROOT/tests/cases/$name.out"
   # Each mode runs in its own scratch dir so SAVE/LOAD files do not collide.
-  mkdir -p "$WORK/run" "$WORK/nat"
+  args=()
+  if [ -f "$ROOT/tests/cases/$name.args" ]; then read -r -a args < "$ROOT/tests/cases/$name.args"; fi
   fuel_args=()
   if [ -n "${FUEL:-}" ]; then fuel_args=(--fuel "$FUEL"); fi
-  ( cd "$WORK/run" && "$VITAC" run "$ROOT/src/main.vita" "${fuel_args[@]}" < "$in" > "$WORK/run.out" 2> "$WORK/run.err"; echo $? > "$WORK/run.rc" )
-  ( cd "$WORK/nat" && "$NATIVE" < "$in" > "$WORK/nat.out" 2> "$WORK/nat.err"; echo $? > "$WORK/nat.rc" )
-  rm -rf "$WORK/run" "$WORK/nat"
+  for mode in run nat; do
+    rm -rf "$WORK/$mode"; mkdir -p "$WORK/$mode"
+    : > "$WORK/$mode.out"; : > "$WORK/$mode.err"; rcs=""
+    phase=1; pin="$in"
+    while [ -f "$pin" ]; do
+      pre="$ROOT/tests/cases/$name.pre$phase.sh"
+      if [ -f "$pre" ]; then ( cd "$WORK/$mode" && bash "$pre" >> "$WORK/$mode.out" ); fi
+      if [ "$mode" = run ]; then
+        ( cd "$WORK/run" && "$VITAC" run "$ROOT/src/main.vita" "${fuel_args[@]}" -- "${args[@]}" < "$pin" >> "$WORK/run.out" 2>> "$WORK/run.err" ); rc=$?
+      else
+        ( cd "$WORK/nat" && "$NATIVE" "${args[@]}" < "$pin" >> "$WORK/nat.out" 2>> "$WORK/nat.err" ); rc=$?
+      fi
+      rcs="$rcs $rc"
+      phase=$((phase+1)); pin="$ROOT/tests/cases/$name.in$phase"
+    done
+    echo "$rcs" > "$WORK/$mode.rc"
+    rm -rf "$WORK/$mode"
+  done
 
   ok=1
   if ! diff -u "$want" "$WORK/run.out" > "$WORK/d1"; then
@@ -51,6 +77,10 @@ for name in "${names[@]}"; do
   # both modes. (Comparing merged streams also used to reorder lines, VN-011.)
   if ! diff -u "$WORK/run.err" "$WORK/nat.err" > "$WORK/d3"; then
     echo "FAIL $name: interpreter and native stderr differ (MISMATCH)"; sed 's/^/    /' "$WORK/d3"; ok=0; fi
+  if [ -f "$ROOT/tests/cases/$name.err" ] && ! diff -u "$ROOT/tests/cases/$name.err" "$WORK/run.err" > "$WORK/d4"; then
+    echo "FAIL $name: stderr differs from expected"; sed 's/^/    /' "$WORK/d4"; ok=0; fi
+  if [ -f "$ROOT/tests/cases/$name.rc" ] && [ "$(cat "$ROOT/tests/cases/$name.rc")" != "$(cat "$WORK/run.rc")" ]; then
+    echo "FAIL $name: exit codes '$(cat "$WORK/run.rc")', expected '$(cat "$ROOT/tests/cases/$name.rc")'"; ok=0; fi
   if [ "$(cat "$WORK/run.rc")" != "$(cat "$WORK/nat.rc")" ]; then
     echo "FAIL $name: exit codes differ (run=$(cat "$WORK/run.rc") native=$(cat "$WORK/nat.rc"))"; ok=0; fi
   if [ "$ok" = 1 ]; then echo "ok   $name"; pass=$((pass+1)); else fail=$((fail+1)); fi

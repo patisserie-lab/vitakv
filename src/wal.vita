@@ -1,0 +1,217 @@
+// Layer 3b: the write-ahead log (M1).
+//
+// Vita has no file append, no open handle, no readdir and no fsync
+// (VITA_NOTES VN-024), so the log is segmented: every record is its own
+// file `DIR/wal-<20-digit seq>`, written with file::try_write (temp file +
+// rename, so a record is never half-visible after a process kill).
+// Recovery probes names in order from the snapshot's base + 1.
+//
+// Record file:  `VKW1 <len> <adler32>\n<hex payload>`
+// Snapshot:     `VKS1 <base> <len> <adler32>\n<hex payload>` in DIR/snapshot
+//
+// The payload is hex-encoded UTF-8 so a file is always plain ASCII: a
+// truncated or partly overwritten record still reads as valid UTF-8, and
+// file::read (which terminates on invalid UTF-8, VN-025) does not kill
+// recovery. Decoded payloads:
+//   SET<TAB>key<TAB>value | DEL<TAB>key | STATE<LF><persist::encode text>
+
+#stdlib::bytes;
+#stdlib::file;
+#stdlib::process;
+#stdlib::string;
+#persist;
+#store;
+
+@struct Wal { dir: str, on: bool, base: usize, next: usize }
+
+impl Wal {
+    // A disabled log: vitakv without --data.
+    @fn off() -> Wal { .{ dir = "", on = false, base = 0, next = 1 } }
+}
+
+// ---- encoding ---------------------------------------------------------
+
+// Adler-32. Both sums stay below 65521, so nothing can overflow.
+@fn adler32(text: str) -> usize {
+    $a: usize = 1;
+    $b: usize = 0;
+    $n = text.byte_len();
+    * i: 0usize..n {
+        a = (a + text.byte_at(i)) % 65521;
+        b = (b + a) % 65521;
+    }
+    b * 65536 + a
+}
+
+fn hex_of(text: str) -> str { bytes::Buffer::from_utf8(text).to_hex() }
+
+fn unhex(text: str) -> Result<str, str> {
+    bytes::Buffer::from_hex(text) => {
+        Result::Ok(b) => b.to_utf8(),
+        Result::Err(_) => Result::Err("bad hex"),
+    }
+}
+
+fn pad20(n: usize) -> str {
+    $s = str::format("{}", n);
+    * s.byte_len() < 20 { s = str::format("0{}", s); }
+    s
+}
+
+fn seg_path(w: Wal, seq: usize) -> str { str::format("{}/wal-{}", w.dir, pad20(seq)) }
+fn snap_path(w: Wal) -> str { str::format("{}/snapshot", w.dir) }
+
+fn frame(payload: str) -> str {
+    $h = hex_of(payload);
+    str::format("VKW1 {} {}\n{}", h.byte_len(), adler32(h), h)
+}
+
+fn parse_num(text: str) -> Result<usize, str> {
+    usize::parse(text) => {
+        Result::Ok(n) => Result::Ok(n),
+        Result::Err(_) => Result::Err("bad number"),
+    }
+}
+
+// Checks length and checksum of `body` against the header fields.
+fn check_body(len_text: str, sum_text: str, body: str) -> Result<str, str> {
+    $len = parse_num(len_text);
+    $sum = parse_num(sum_text);
+    ? len.is_err() || sum.is_err() { return Result::Err("bad header"); }
+    ? body.byte_len() != len.unwrap() { return Result::Err("short record"); }
+    ? adler32(body) != sum.unwrap() { return Result::Err("bad checksum"); }
+    unhex(body)
+}
+
+// Decodes one record file's text into its payload.
+@fn unframe(text: str) -> Result<str, str> {
+    ? !text.contains("\n") { return Result::Err("short record"); }
+    $head = text.before("\n").split(" ");
+    ? head.len() != 3 || head[0] != "VKW1" { return Result::Err("bad header"); }
+    check_body(head[1], head[2], text.after("\n"))
+}
+
+// ---- payloads ---------------------------------------------------------
+
+@fn set_payload(key: str, value: str) -> str { str::format("SET\t{}\t{}", key, value) }
+@fn del_payload(key: str) -> str { str::format("DEL\t{}", key) }
+@fn state_payload(s: store::Store) -> str { str::format("STATE\n{}", persist::encode(s)) }
+
+// Applies one payload to `s`.
+@fn apply(s: store::Store, payload: str) -> Result<store::Store, str> {
+    payload.starts("STATE\n") ? {
+        persist::decode(payload.after("\n"))
+    }! {
+        $verb = payload.before("\t");
+        $rest = payload.after("\t");
+        ? !payload.contains("\t") { return Result::Err("bad payload"); }
+        verb => {
+            "SET" => rest.contains("\t") ? {
+                Result::Ok(store::put(s, rest.before("\t"), rest.after("\t")))
+            }! { Result::Err("bad payload") },
+            "DEL" => Result::Ok(store::delete(s, rest)),
+            _ => Result::Err("bad payload"),
+        }
+    }
+}
+
+// ---- writing ----------------------------------------------------------
+
+// Writes one record. The caller replies OK only after this returns Ok.
+@fn append(w: Wal, payload: str) -> Result<Wal, str> {
+    ? !w.on { return Result::Ok(w); }
+    file::try_write(seg_path(w, w.next), frame(payload)) => {
+        Result::Ok(_) => {
+            w.next = w.next + 1;
+            Result::Ok(w)
+        },
+        Result::Err(_) => Result::Err("cannot write log"),
+    }
+}
+
+// Snapshot `s` (which must reflect every record so far), then drop the
+// records it covers. A crash between the two steps only leaves extra
+// segments at or below the new base; open() removes them.
+@fn compact(w: Wal, s: store::Store) -> Result<Wal, str> {
+    ? !w.on { return Result::Err("no data dir (start with --data DIR)"); }
+    $base = w.next - 1;
+    $h = hex_of(persist::encode(s));
+    $text = str::format("VKS1 {} {} {}\n{}", base, h.byte_len(), adler32(h), h);
+    ? file::try_write(snap_path(w), text).is_err() { return Result::Err("cannot write snapshot"); }
+    * i: (w.base + 1)..(base + 1) {
+        file::remove_file(seg_path(w, i));
+    }
+    w.base = base;
+    Result::Ok(w)
+}
+
+// ---- recovery ---------------------------------------------------------
+
+@struct Opened { wal: Wal, store: store::Store, replayed: usize }
+
+fn die(msg: str) {
+    process::error(str::format("vitakv: {}", msg));
+    process::exit(1);
+}
+
+fn read_snapshot(w: Wal) -> Opened {
+    $text = file::read(snap_path(w));
+    $head = text.before("\n").split(" ");
+    ? !text.contains("\n") || head.len() != 4 || head[0] != "VKS1" { die("corrupt snapshot (bad header)"); }
+    $base = parse_num(head[1]);
+    ? base.is_err() { die("corrupt snapshot (bad base)"); }
+    $body = check_body(head[2], head[3], text.after("\n"));
+    ? body.is_err() { die("corrupt snapshot (bad length or checksum)"); }
+    $s = persist::decode(body.unwrap());
+    ? s.is_err() { die("corrupt snapshot (bad contents)"); }
+    w.base = base.unwrap();
+    w.next = w.base + 1;
+    Opened { wal = w, store = s.unwrap(), replayed = 0 }
+}
+
+// Opens (creating if needed) the data dir and replays it.
+@fn open(dir: str) -> Opened {
+    file::ensure_dir(dir);
+    $w = Wal { dir = dir, on = true, base = 0, next = 1 };
+    $o = file::is_file(snap_path(w)) ? { read_snapshot(w) }! {
+        Opened { wal = w, store = store::Store::empty(), replayed = 0 }
+    };
+    w = o.wal;
+    $s = o.store;
+
+    // Leftovers of a COMPACT that crashed before removing its segments.
+    $old = w.base;
+    * old > 0 && file::exists(seg_path(w, old)) {
+        file::remove_file(seg_path(w, old));
+        old = old - 1;
+    }
+
+    $n: usize = 0;
+    $go = true;
+    * go && file::is_file(seg_path(w, w.next)) {
+        $path = seg_path(w, w.next);
+        $r: Result<store::Store, str> = unframe(file::read(path)) => {
+            Result::Ok(p) => apply(s, p),
+            Result::Err(e) => Result::Err(e),
+        };
+        r => {
+            Result::Ok(next) => {
+                s = next;
+                n += 1;
+                w.next = w.next + 1;
+            },
+            Result::Err(e) => {
+                ? file::exists(seg_path(w, w.next + 1)) {
+                    die(str::format("corrupt WAL record {} ({}) with later records after it", w.next, e));
+                }! {
+                    // A torn or damaged last record was never acknowledged
+                    // with OK as a complete write; drop it.
+                    process::error(str::format("vitakv: dropped damaged last WAL record {} ({})", w.next, e));
+                    file::remove_file(path);
+                }
+                go = false;
+            },
+        };
+    }
+    Opened { wal = w, store = s, replayed = n }
+}

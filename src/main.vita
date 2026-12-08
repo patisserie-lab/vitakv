@@ -3,19 +3,90 @@
 //   SET key value | GET key | DEL key | COUNT | KEYS
 //   SNAPSHOT | SGET id key | RESTORE id
 //   BEGIN | COMMIT | ROLLBACK | DEPTH
-//   SAVE path | LOAD path | QUIT
+//   SAVE path | LOAD path | COMPACT | QUIT
+//
+//   vitakv [--data DIR]
+//
+// With --data, every write is recorded in a write-ahead log in DIR before
+// OK is printed, and the log is replayed on startup (see wal.vita).
 
 #stdlib::io;
+#stdlib::process;
 #cli;
 #db;
+#wal;
+
+@struct Opts { data: str }
+
+fn usage(msg: str) -> Opts {
+    process::error(str::format("vitakv: {}\nusage: vitakv [--data DIR]", msg));
+    process::exit(2);
+    Opts { data = "" }
+}
+
+fn parse_args() -> Opts {
+    $o = Opts { data = "" };
+    $i: i32 = 1;
+    $n = process::argc();
+    * i < n {
+        $a = process::arg(i);
+        ? a == "--data" {
+            ? i + 1 >= n { return usage("--data needs a directory"); }
+            o.data = process::arg(i + 1);
+            i += 1;
+        }! {
+            return usage(str::format("unknown argument {}", a));
+        }
+        i += 1;
+    }
+    o
+}
+
+// COMPACT needs the WAL, so it is handled here rather than in cli.
+// Returns the reply and the (possibly new) WAL state.
+@struct Compacted { out: str, wal: wal::Wal }
+
+fn compact(d: db::Db, w: wal::Wal) -> Compacted {
+    db::depth(d) > 0 ? {
+        Compacted { out = "ERR not allowed inside a transaction", wal = w }
+    }! {
+        wal::compact(w, db::current(d)) => {
+            Result::Ok(next) => Compacted { out = "OK", wal = next },
+            Result::Err(e) => Compacted { out = str::format("ERR {}", e), wal = w },
+        }
+    }
+}
 
 fn main() {
+    $opts = parse_args();
     $d = db::Db::new();
+    $w = wal::Wal::off();
+    ? opts.data.byte_len() > 0 {
+        $o = wal::open(opts.data);
+        w = o.wal;
+        d = db::with_store(d, o.store);
+    }
     $running = true;
     * running {
         io::readln() => {
             Result::Ok(line) => {
                 $step = cli::exec(d, line);
+                ? line.trim().upper() == "COMPACT" {
+                    $c = compact(d, w);
+                    w = c.wal;
+                    step = cli::Step { db = d, out = c.out, show = true, quit = false, log = "" };
+                }
+                ? w.on && step.log.byte_len() > 0 {
+                    $payload = step.log == cli::log_state() ? { wal::state_payload(db::current(step.db)) }! { step.log };
+                    wal::append(w, payload) => {
+                        Result::Ok(next) => { w = next; },
+                        Result::Err(e) => {
+                            // Not durable, so not applied either.
+                            step.db = d;
+                            step.out = str::format("ERR {}", e);
+                        },
+                    };
+                }
                 d = step.db;
                 ? step.show { io::writeln(step.out); }
                 ? step.quit { running = false; }

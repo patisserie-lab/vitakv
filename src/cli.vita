@@ -1,26 +1,40 @@
 // Layer 4: the command interpreter.
 //
 // One line in, one Step out. A Step carries the (possibly new) db, the
-// text to print and whether to stop. No I/O happens here except SAVE/LOAD
-// (through the persist layer); main.vita owns stdin/stdout.
+// text to print, whether to stop, and what to write to the WAL. No I/O
+// happens here except SAVE/LOAD (through the persist layer); main.vita owns
+// stdin/stdout and the WAL.
+//
+// `log` is "" (nothing to log), a wal payload, or LOG_STATE (log the whole
+// current store). Writes inside a transaction log nothing; the outermost
+// COMMIT logs the resulting state.
 
 #stdlib::string;
 #db;
 #persist;
 #store;
+#wal;
 
-@struct Step { db: db::Db, out: str, show: bool, quit: bool }
+@struct Step { db: db::Db, out: str, show: bool, quit: bool, log: str }
+
+@fn log_state() -> str { "STATE" }
 
 fn say(d: db::Db, text: str) -> Step {
-    Step { db = d, out = text, show = true, quit = false }
+    Step { db = d, out = text, show = true, quit = false, log = "" }
 }
 
 fn silent(d: db::Db) -> Step {
-    Step { db = d, out = "", show = false, quit = false }
+    Step { db = d, out = "", show = false, quit = false, log = "" }
 }
 
 fn fail(d: db::Db, why: str) -> Step {
     say(d, str::format("ERR {}", why))
+}
+
+// `st` with `payload` logged, unless a transaction is open.
+fn logged(st: Step, payload: str) -> Step {
+    ? db::depth(st.db) == 0 { st.log = payload; }
+    st
 }
 
 // Commands are `VERB word word...`; words are separated by runs of spaces.
@@ -42,7 +56,8 @@ fn do_set(d: db::Db, args: str) -> Step {
         key.contains("\t") ? {
             fail(d, "key may not contain a tab")
         }! {
-            say(db::put(d, key, after_first_word(args)), "OK")
+            $value = after_first_word(args);
+            logged(say(db::put(d, key, value), "OK"), wal::set_payload(key, value))
         }
     }
 }
@@ -55,8 +70,9 @@ fn do_get(d: db::Db, key: str) -> Step {
 }
 
 fn do_del(d: db::Db, key: str) -> Step {
-    db::delete(d, first_word(key)) => {
-        Result::Ok(next) => say(next, "OK"),
+    $k = first_word(key);
+    db::delete(d, k) => {
+        Result::Ok(next) => logged(say(next, "OK"), wal::del_payload(k)),
         Result::Err(e) => fail(d, e),
     }
 }
@@ -89,7 +105,7 @@ fn do_restore(d: db::Db, args: str) -> Step {
     parse_id(args) => {
         Result::Ok(id) => {
             db::restore(d, id) => {
-                Result::Ok(next) => say(next, "OK"),
+                Result::Ok(next) => logged(say(next, "OK"), log_state()),
                 Result::Err(e) => fail(d, e),
             }
         },
@@ -99,7 +115,7 @@ fn do_restore(d: db::Db, args: str) -> Step {
 
 fn do_load(d: db::Db, path: str) -> Step {
     persist::load(path) => {
-        Result::Ok(s) => say(db::with_store(d, s), str::format("OK {}", store::size(s))),
+        Result::Ok(s) => logged(say(db::with_store(d, s), str::format("OK {}", store::size(s))), log_state()),
         Result::Err(e) => fail(d, e),
     }
 }
@@ -140,12 +156,17 @@ fn step_result(d: db::Db, r: Result<db::Db, str>) -> Step {
             "SGET" => do_sget(d, rest),
             "RESTORE" => do_restore(d, rest),
             "BEGIN" => say(db::begin(d), "OK"),
-            "COMMIT" => step_result(d, db::commit(d)),
+            "COMMIT" => {
+                $st = step_result(d, db::commit(d));
+                st.out == "OK" ? { logged(st, log_state()) }! { st }
+            },
             "ROLLBACK" => step_result(d, db::rollback(d)),
             "DEPTH" => say(d, str::format("{}", db::depth(d))),
             "SAVE" => do_save(d, rest),
             "LOAD" => do_load(d, rest),
-            "QUIT" => Step { db = d, out = "", show = false, quit = true },
+            "QUIT" => Step { db = d, out = "", show = false, quit = true, log = "" },
+            // Needs the WAL; main.vita replaces this reply.
+            "COMPACT" => say(d, "OK"),
             _ => fail(d, "unknown command"),
         }
     }

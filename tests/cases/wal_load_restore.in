@@ -1,0 +1,8 @@
+SET a 1
+SAVE f.txt
+SET b 2
+LOAD f.txt
+SET c 3
+SNAPSHOT
+SET d 4
+RESTORE 1

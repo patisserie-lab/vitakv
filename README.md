@@ -78,6 +78,7 @@ blank lines are ignored.
 | `DEPTH` | How many transactions are open. | a number |
 | `SAVE path` | Write the current state to a file, replacing it if it exists. | `OK <keys written>`, or an error |
 | `LOAD path` | Replace the current state with a file's contents. | `OK <keys loaded>`, or an error |
+| `COMPACT` | With `--data`: write a snapshot and delete the log records it covers. Not allowed inside a transaction. | `OK`, or an error |
 | `QUIT` | Stop. Reaching the end of input also stops. | nothing |
 
 Errors start with `ERR`, for example `ERR unknown command`,
@@ -89,6 +90,23 @@ Errors start with `ERR`, for example `ERR unknown command`,
 fails: the path is empty, ends in `/`, is a folder, sits in a missing folder,
 points at a read-only file, or the folder is not writable. This uses Vita's
 `file::try_write` (VN-015 and VN-016 in [`VITA_NOTES.md`](VITA_NOTES.md)).
+
+### Write-ahead log (`--data DIR`)
+
+`vitakv --data DIR` keeps a write-ahead log in `DIR` and replays it on
+startup. Every `SET`, `DEL`, `LOAD` and `RESTORE` outside a transaction,
+and every outermost `COMMIT`, is written to the log before `OK` is printed;
+if the write fails, the reply is `ERR cannot write log` and the command has
+no effect. Writes inside a transaction are only logged when it commits.
+Snapshot ids (`SNAPSHOT`) are not kept across restarts.
+
+Each record has a length and an Adler-32 checksum. On startup a damaged
+last record (for example cut short by a crash) is dropped with a message on
+stderr; a damaged record that has later records after it stops vitakv
+(exit 1). `COMPACT` replaces the log with a snapshot file.
+
+An OK'd write survives `kill -9`, but not a power loss: Vita has no `fsync`
+yet (VN-024 in [`VITA_NOTES.md`](VITA_NOTES.md)). See [`ROADMAP.md`](ROADMAP.md).
 
 ### Snapshots and transactions together
 
@@ -147,6 +165,7 @@ src/cli.vita       parses one command line and runs it
 src/db.vita        snapshots and transactions
 src/store.vita     the key-value store itself
 src/persist.vita   SAVE and LOAD
+src/wal.vita       write-ahead log, recovery, COMPACT
 tests/cases/       input/expected-output test pairs
 tests/fuzz/        random testing against a reference model
 run_tests.sh       runs every case in both modes

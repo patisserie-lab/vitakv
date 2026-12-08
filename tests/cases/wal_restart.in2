@@ -1,0 +1,6 @@
+KEYS
+GET b
+GET u
+GET t
+GET a
+SET a again
