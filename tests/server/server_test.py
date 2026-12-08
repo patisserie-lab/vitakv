@@ -177,6 +177,94 @@ def main():
     check("recovered count", d.cmd("COUNT"), f"={base + 1 + n_clients * n_ops}\n")
     d.close()
     srv.stop()
+    # ---- transaction write-sets (fresh server, own data dir) ----
+    data2 = tempfile.mkdtemp(prefix="vkv-server-txn-")
+    srv = Server(args.server, data2)
+    a, b = Conn(srv.port), Conn(srv.port)
+
+    # Two overlapping transactions on different keys: both survive.
+    a.cmd("BEGIN"); b.cmd("BEGIN")
+    a.cmd("SET\ta\t1"); b.cmd("SET\tb\t2")
+    check("A/B: A commit", a.cmd("COMMIT"), "OK\n")
+    check("A/B: B commit", b.cmd("COMMIT"), "OK\n")
+    check("A/B: a survives", a.cmd("GET\ta"), "=1\n")
+    check("A/B: b survives", a.cmd("GET\tb"), "=2\n")
+    check("A/B: b sees a", b.cmd("GET\ta"), "=1\n")
+
+    # Same key: the last committer wins.
+    a.cmd("BEGIN"); b.cmd("BEGIN")
+    a.cmd("SET\tk\tfromA"); b.cmd("SET\tk\tfromB")
+    check("same key: A sees own write", a.cmd("GET\tk"), "=fromA\n")
+    check("same key: B sees own write", b.cmd("GET\tk"), "=fromB\n")
+    check("same key: A commit", a.cmd("COMMIT"), "OK\n")
+    check("same key: B commit", b.cmd("COMMIT"), "OK\n")
+    check("same key: last committer wins", a.cmd("GET\tk"), "=fromB\n")
+    a.cmd("BEGIN"); b.cmd("BEGIN")
+    a.cmd("SET\tk2\t1"); b.cmd("SET\tk2\t2")
+    b.cmd("COMMIT"); a.cmd("COMMIT")
+    check("same key, other order: A wins", b.cmd("GET\tk2"), "=1\n")
+
+    # A transaction's DEL applies onto what is committed now.
+    a.cmd("BEGIN"); a.cmd("DEL\ta")
+    check("DEL: another client writes meanwhile", b.cmd("SET\tc\t3"), "OK\n")
+    check("DEL: commit", a.cmd("COMMIT"), "OK\n")
+    check("DEL: a is gone", b.cmd("GET\ta"), "NIL\n")
+    check("DEL: c survives", b.cmd("GET\tc"), "=3\n")
+
+    # Nested ROLLBACK inside a transaction drops only the inner writes.
+    a.cmd("BEGIN"); a.cmd("SET\tn1\tkeep")
+    a.cmd("BEGIN"); a.cmd("SET\tn2\tdrop"); a.cmd("DEL\tn1"); a.cmd("SET\tn3\tdrop")
+    check("nested: inner view n3", a.cmd("GET\tn3"), "=drop\n")
+    check("nested: inner view n1 deleted", a.cmd("GET\tn1"), "NIL\n")
+    check("nested: inner rollback", a.cmd("ROLLBACK"), "OK\n")
+    check("nested: n1 back", a.cmd("GET\tn1"), "=keep\n")
+    check("nested: n2 gone", a.cmd("GET\tn2"), "NIL\n")
+    a.cmd("BEGIN"); a.cmd("SET\tn4\tkeep"); a.cmd("COMMIT")   # inner commit keeps its writes
+    a.cmd("BEGIN"); a.cmd("SET\tn5\tdrop"); a.cmd("ROLLBACK")
+    check("nested: depth", a.cmd("DEPTH"), "=1\n")
+    check("nested: outer commit", a.cmd("COMMIT"), "OK\n")
+    check("nested: n1 committed", b.cmd("GET\tn1"), "=keep\n")
+    check("nested: n4 committed", b.cmd("GET\tn4"), "=keep\n")
+    check("nested: n2 not committed", b.cmd("GET\tn2"), "NIL\n")
+    check("nested: n3 not committed", b.cmd("GET\tn3"), "NIL\n")
+    check("nested: n5 not committed", b.cmd("GET\tn5"), "NIL\n")
+
+    # Outermost ROLLBACK discards the whole write-set.
+    a.cmd("BEGIN"); a.cmd("SET\tr1\tx"); a.cmd("BEGIN"); a.cmd("SET\tr2\ty"); a.cmd("COMMIT"); a.cmd("ROLLBACK")
+    check("rollback all: r1", b.cmd("GET\tr1"), "NIL\n")
+    check("rollback all: r2", b.cmd("GET\tr2"), "NIL\n")
+    check("rollback all: depth", a.cmd("DEPTH"), "=0\n")
+
+    # RESTORE inside a transaction applies as clear + sets at COMMIT.
+    check("snapshot", b.cmd("SNAPSHOT"), "=1\n")
+    b.cmd("SET\tafter\t1")
+    a.cmd("BEGIN"); a.cmd("RESTORE\t1"); a.cmd("SET\tin_txn\t1")
+    check("restore in txn: private view", a.cmd("GET\tafter"), "NIL\n")
+    check("restore in txn: committed unchanged", b.cmd("GET\tafter"), "=1\n")
+    check("restore in txn: commit", a.cmd("COMMIT"), "OK\n")
+    check("restore in txn: applied", b.cmd("GET\tafter"), "NIL\n")
+    check("restore in txn: kept own write", b.cmd("GET\tin_txn"), "=1\n")
+
+    # kill -9 right after COMMIT OK: the whole transaction is recovered.
+    a.cmd("BEGIN"); b.cmd("BEGIN")
+    for i in range(50):
+        a.cmd(f"SET\tdur.a{i}\t{i}"); b.cmd(f"SET\tdur.b{i}\t{i}")
+    a.cmd("DEL\tn1")
+    check("kill9: A commit", a.cmd("COMMIT"), "OK\n")
+    check("kill9: B commit", b.cmd("COMMIT"), "OK\n")
+    before = Conn(srv.port); keys_before = before.cmd("KEYS"); before.close()
+    a.close(); b.close()
+    srv.stop(kill=True)
+    srv = Server(args.server, data2)
+    d = Conn(srv.port)
+    check("kill9: keys identical after restart", d.cmd("KEYS"), keys_before)
+    check("kill9: A's writes", d.cmd("GET\tdur.a49"), "=49\n")
+    check("kill9: B's writes", d.cmd("GET\tdur.b0"), "=0\n")
+    check("kill9: DEL applied", d.cmd("GET\tn1"), "NIL\n")
+    check("kill9: uncommitted not there", d.cmd("GET\tr1"), "NIL\n")
+    d.close()
+    srv.stop()
+
     print(f"\n{len(fails)} failures")
     sys.exit(1 if fails else 0)
 

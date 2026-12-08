@@ -6,11 +6,17 @@
 // db::Db (its own transaction frames); the committed store and the
 // server-wide snapshots live in a Shared value that every connection sees.
 //
-// Isolation until M4: a connection inside a transaction works on its own
-// copy of the store taken at its outermost BEGIN, so it does not see other
-// connections' commits. When its outermost COMMIT succeeds, its copy
-// replaces the committed store, so commits of other connections made after
-// its BEGIN are lost. M4 adds snapshot isolation with conflict checks.
+// A transaction keeps a private view (the store as of the outermost BEGIN
+// plus its own writes, so reads inside see its own writes) and a write-set:
+// the ordered SET/DEL operations it made (`ops`, one per line; RESTORE and
+// LOAD become CLEAR plus SETs). `marks` holds the write-set length at each
+// open BEGIN, so a nested ROLLBACK just truncates to its mark. The outermost
+// COMMIT applies the write-set onto the *current* committed store, not onto
+// the BEGIN-time copy, and logs it to the WAL as one record before replying
+// OK. So commits of other connections are never lost; if two transactions
+// write the same key, the last one to commit wins. There is no conflict
+// detection and reads inside a transaction do not see other connections'
+// later commits; M4 adds snapshot isolation and `ERR conflict`.
 
 #stdlib::string;
 #db;
@@ -26,7 +32,7 @@
     data_dir: str,
 }
 
-@struct Conn { db: db::Db }
+@struct Conn { db: db::Db, ops: str, marks: usize[] }
 
 @struct Out { conn: Conn, shared: Shared, reply: str, close: bool }
 
@@ -38,7 +44,11 @@ impl Shared {
 
 impl Conn {
     // A new connection starts outside any transaction with the committed store.
-    @fn new(sh: Shared) -> Conn { .{ db = db::with_store(db::Db::new(), sh.committed) } }
+    @fn new(sh: Shared) -> Conn {
+        .{ db = db::with_store(db::Db::new(), sh.committed), ops = "", marks = [0; 0] }
+    }
+    // A placeholder with an empty store (not tied to a Shared).
+    @fn blank() -> Conn { .{ db = db::Db::new(), ops = "", marks = [0; 0] } }
 }
 
 // The connection's view: inside a transaction, the store as of (and changed
@@ -50,6 +60,40 @@ fn view(c: Conn, sh: Shared) -> store::Store {
 fn sync_view(c: Conn, sh: Shared) -> Conn {
     ? db::depth(c.db) == 0 { c.db = db::with_store(c.db, sh.committed); }
     c
+}
+
+fn push_mark(m: usize[], v: usize) -> usize[] {
+    $n = m.len();
+    $r: usize[] = [0; n + 1];
+    * i: 0usize..n { r[i] = m[i]; }
+    r[n] = v;
+    r
+}
+
+fn pop_mark(m: usize[]) -> usize[] {
+    $n = m.len();
+    ? n == 0 { return m; }
+    $r: usize[] = [0; n - 1];
+    * i: 0usize..(n - 1) { r[i] = m[i]; }
+    r
+}
+
+fn last_mark(m: usize[]) -> usize { m.len() == 0 ? { 0 }! { m[m.len() - 1] } }
+
+// Record one operation in the connection's write-set.
+fn record(c: Conn, op: str) -> Conn {
+    c.ops = str::format("{}{}\n", c.ops, op);
+    c
+}
+
+// Operations that make the store equal to `st`: CLEAR, then a SET per key.
+fn replace_ops(st: store::Store) -> str {
+    $r = "CLEAR\n";
+    $n = store::size(st);
+    * i: 0usize..n {
+        r = str::format("{}{}\n", r, wal::set_payload(store::key_at(st, i), store::value_at(st, i)));
+    }
+    r
 }
 
 // "a\tb\tc" -> ["a", "b", "c"]; "" -> []
@@ -94,6 +138,7 @@ fn do_set(c: Conn, sh: Shared, f: str[], line: str) -> Out {
     $next = store::put(view(c, sh), f[1], rest);
     db::depth(c.db) > 0 ? {
         c.db = db::with_store(c.db, next);
+        c = record(c, wal::set_payload(f[1], rest));
         out(c, sh, "OK\n")
     }! {
         publish(c, sh, next, wal::set_payload(f[1], rest), "OK\n")
@@ -115,6 +160,7 @@ fn do_del(c: Conn, sh: Shared, f: str[]) -> Out {
     $next = store::delete(v, f[1]);
     db::depth(c.db) > 0 ? {
         c.db = db::with_store(c.db, next);
+        c = record(c, wal::del_payload(f[1]));
         out(c, sh, "OK\n")
     }! {
         publish(c, sh, next, wal::del_payload(f[1]), "OK\n")
@@ -179,6 +225,7 @@ fn do_restore(c: Conn, sh: Shared, f: str[]) -> Out {
         Result::Ok(id) => find_snapshot(sh, id) => {
             Result::Ok(st) => db::depth(c.db) > 0 ? {
                 c.db = db::with_store(c.db, st);
+                c.ops = str::format("{}{}", c.ops, replace_ops(st));
                 out(c, sh, "OK\n")
             }! {
                 publish(c, sh, st, "STATE", "OK\n")
@@ -192,26 +239,57 @@ fn do_restore(c: Conn, sh: Shared, f: str[]) -> Out {
 fn do_begin(c: Conn, sh: Shared) -> Out {
     c = sync_view(c, sh);
     c.db = db::begin(c.db);
+    c.marks = push_mark(c.marks, c.ops.byte_len());
     out(c, sh, "OK\n")
 }
 
-fn do_commit(c: Conn, sh: Shared) -> Out {
+// Drop the innermost rollback point, keeping its writes.
+fn close_frame(c: Conn) -> Conn {
     db::commit(c.db) => {
+        Result::Ok(next) => { c.db = next; },
+        Result::Err(_) => {},
+    };
+    c.marks = pop_mark(c.marks);
+    c
+}
+
+fn do_commit(c: Conn, sh: Shared) -> Out {
+    $d = db::depth(c.db);
+    ? d == 0 { return out(c, sh, err("no transaction")); }
+    ? d > 1 { return out(close_frame(c), sh, "OK\n"); }
+    // Outermost: apply the write-set onto the current committed store.
+    ? c.ops.byte_len() == 0 { return out(close_frame(c), sh, "OK\n"); }
+    wal::apply_ops(sh.committed, c.ops) => {
         Result::Ok(next) => {
-            c.db = next;
-            db::depth(c.db) > 0 ? { out(c, sh, "OK\n") }! {
-                publish(c, sh, db::current(c.db), "STATE", "OK\n")
+            $before = sh.committed;
+            sh.committed = next;
+            $l = log_change(sh, wal::txn_payload(c.ops));
+            sh = l.shared;
+            l.ok ? {
+                c = close_frame(c);
+                c.ops = "";
+                out(c, sh, "OK\n")
+            }! {
+                // Nothing was applied; the transaction stays open so the
+                // client can retry the COMMIT or ROLLBACK.
+                sh.committed = before;
+                out(c, sh, err("cannot write log"))
             }
         },
-        Result::Err(e) => out(c, sh, err(e)),
+        Result::Err(_) => out(c, sh, err("cannot apply transaction")),
     }
 }
 
 fn do_rollback(c: Conn, sh: Shared) -> Out {
+    ? db::depth(c.db) == 0 { return out(c, sh, err("no transaction")); }
+    $mark = last_mark(c.marks);
     db::rollback(c.db) => {
-        Result::Ok(next) => { c.db = next; out(sync_view(c, sh), sh, "OK\n") },
-        Result::Err(e) => out(c, sh, err(e)),
-    }
+        Result::Ok(next) => { c.db = next; },
+        Result::Err(_) => {},
+    };
+    c.marks = pop_mark(c.marks);
+    c.ops = c.ops.slice(0, mark);
+    out(sync_view(c, sh), sh, "OK\n")
 }
 
 // Roll back every open transaction (client disconnected).
@@ -222,6 +300,8 @@ fn do_rollback(c: Conn, sh: Shared) -> Out {
             Result::Err(_) => {},
         };
     }
+    c.marks = [0; 0];
+    c.ops = "";
     c
 }
 
@@ -240,6 +320,7 @@ fn do_load(c: Conn, sh: Shared, line: str) -> Out {
     persist::load(path) => {
         Result::Ok(s) => db::depth(c.db) > 0 ? {
             c.db = db::with_store(c.db, s);
+            c.ops = str::format("{}{}", c.ops, replace_ops(s));
             out(c, sh, value(str::format("{}", store::size(s))))
         }! {
             publish(c, sh, s, "STATE", value(str::format("{}", store::size(s))))

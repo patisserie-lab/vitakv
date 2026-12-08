@@ -94,19 +94,32 @@ restored by any other.
 ### Transactions
 
 Transactions belong to one connection. Other clients never see another
-connection's open transaction. The exact isolation rules (what a client sees
-of other clients' commits while its transaction is open, and `ERR conflict`
-on commit) arrive in M4.
+connection's open transaction.
+
+A transaction records its writes (`SET`, `DEL`, and the store replacement of
+`RESTORE`/`LOAD`) in order. Inside it, reads see the store as of the outermost
+`BEGIN` plus the transaction's own writes. The outermost `COMMIT` applies
+those writes, in order, onto the store as it is **at commit time**, so a
+commit never undoes another connection's commit. If two transactions write the
+same key, the one that commits last wins. A nested `ROLLBACK` discards only
+the writes made since its `BEGIN`; a nested `COMMIT` keeps them in the
+enclosing transaction. A client that disconnects rolls back all open
+transactions.
+
+Not yet: a transaction does not see other clients' commits made after its
+`BEGIN`, and there is no conflict detection. Snapshot isolation and
+`ERR conflict` arrive in M4.
 
 | Command | Reply | Errors |
 |---|---|---|
 | `BEGIN` | `OK`. Transactions can nest. | |
-| `COMMIT` | `OK` | `ERR no transaction` |
+| `COMMIT` | `OK` | `ERR no transaction`; `ERR cannot write log` (with `--data`; the transaction stays open) |
 | `ROLLBACK` | `OK` | `ERR no transaction` |
 | `DEPTH` | `=N`, open transactions on this connection | |
 
 With `--data`, writes inside a transaction reach the write-ahead log only
-when the outermost `COMMIT` succeeds.
+when the outermost `COMMIT` succeeds, as one record written before `OK`:
+after a crash the transaction is recovered entirely or not at all.
 
 ### Persistence
 
