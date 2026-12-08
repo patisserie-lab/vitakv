@@ -132,6 +132,62 @@ jobs:
           chmod +x vitac-bin/vitac
           VITAC="$PWD/vitac-bin/vitac" bash tests/server/run_server_tests.sh
 
+  walio:
+    name: walio FFI backend (native ${{ matrix.opt }})
+    needs: vitac
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        opt: [-O0, -O2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Clang/LLVM 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18 lld-18 libclang-rt-18-dev
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: vitac
+          path: vitac-bin
+
+      - name: Tests with walio (WALIO=1, interpreter vs native)
+        env:
+          OPT: ${{ matrix.opt }}
+        run: |
+          chmod +x vitac-bin/vitac
+          WALIO=1 VITAC="$PWD/vitac-bin/vitac" ./run_tests.sh
+
+      - name: Directory fsync failure (tests/walio/dirsync.sh)
+        env:
+          OPT: ${{ matrix.opt }}
+        run: VITAC="$PWD/vitac-bin/vitac" bash tests/walio/dirsync.sh
+
+      - name: kill -9 with walio (native, then interpreter)
+        env:
+          OPT: ${{ matrix.opt }}
+        run: |
+          export WALIO=1 VITAC="$PWD/vitac-bin/vitac" ARTIFACTS="$RUNNER_TEMP/walio-kill9"
+          export SEED=$(( (RANDOM << 15) | RANDOM ))
+          echo "seed=$SEED vitakv=$GITHUB_SHA vita=$(cat VITA_REF) walio=1 opt=$OPT"
+          MODE=native ITERATIONS=30 bash tests/crash/run_crash.sh
+          MODE=run ITERATIONS=5 bash tests/crash/run_crash.sh
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: walio-failure${{ matrix.opt }}
+          path: ${{ runner.temp }}/walio-kill9
+          if-no-files-found: ignore
+          retention-days: 14
+
   kill9:
     name: kill -9 recovery (${{ matrix.name }})
     needs: vitac
