@@ -63,8 +63,8 @@ here; each entry is a self-contained report so it can be fixed later.
 | VN-025 | missing feature | medium | both | `file::read` terminates on non-UTF-8 content; no byte-level or fallible read | [#26](https://github.com/phosphorus-lab/vita/issues/26) | open on 41a15b3 |
 | VN-026 | surprising behavior | low | native | Native build links every `c::text` symbol, even unreachable ones; interpreter needs no `--c-lib` | [#27](https://github.com/phosphorus-lab/vita/issues/27) | open on 41a15b3 |
 | VN-027 | confusing error | low | CLI | `vitac run/check` options before the source path are misread; the error names the option's value | [#28](https://github.com/phosphorus-lab/vita/issues/28) | open on 41a15b3 |
-| VN-028 | slow | low | both | `bytes::Bytes::find` is a byte-by-byte vita loop: 1 MiB scan ~1.4 s interpreted, ~40 ms native (`str` search is instant) | — | open on 41a15b3 |
-| VN-029 | missing feature | low | both | No checked/overflowing integer arithmetic API: overflow always terminates (exit 70), so callers must pre-check bounds | — | open on 41a15b3 |
+| VN-028 | slow | low | both | `bytes::Bytes::find` is a byte-by-byte vita loop: 1 MiB scan ~1.4 s interpreted, ~40 ms native (`str` search is instant) | [#29](https://github.com/phosphorus-lab/vita/issues/29) | open on 41a15b3 |
+| VN-029 | missing feature | low | both | No checked/overflowing integer arithmetic API: overflow always terminates (exit 70), so callers must pre-check bounds | [#30](https://github.com/phosphorus-lab/vita/issues/30) | open on 41a15b3 |
 
 ## Entries
 
@@ -571,6 +571,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: 41a15b36db27ffeec5bbe2d185a69c14036a0f76
 - Mode: both (much worse under `vitac run`)
 - Found by: Croissant (vitakv-server's 1 MiB line test timing out in CI under the interpreter)
+- Issue: [phosphorus-lab/vita#29](https://github.com/phosphorus-lab/vita/issues/29) (filed 2026-12-08)
 - Repro:
   ```vita
   #stdlib::bytes;
@@ -599,6 +600,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Vita commit: 41a15b36db27ffeec5bbe2d185a69c14036a0f76
 - Mode: both
 - Found by: Croissant (M3 `INCR`, #27)
+- Issue: [phosphorus-lab/vita#30](https://github.com/phosphorus-lab/vita/issues/30) (filed 2026-12-08)
 - Repro: `$a = 9223372036854775807i64; $b = a + 1i64;` stops with `vita: integer overflow at ...`, exit 70. There is no `checked_add`/`overflowing_add`-style function returning a `Result` (searched `runtime/` and `planets/`).
 - Expected: a way to detect overflow without terminating, for code that must turn it into an error reply (Redis-style `INCR` overflow).
 - Actual: arithmetic is always checked-and-fatal (as LANGUAGE.md documents), so a server that adds untrusted numbers dies on overflow unless it pre-checks.
