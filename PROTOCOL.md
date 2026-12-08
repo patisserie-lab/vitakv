@@ -1,0 +1,212 @@
+# vitakv wire protocol
+
+This is the protocol `vitakv-server` speaks over TCP and `vitakv-cli` uses
+to talk to it. It starts in M2 (see [ROADMAP.md](ROADMAP.md)). The commands
+are the same ones the stdin CLI has, plus `PING` and `INFO`.
+
+Status: **draft v1**, for review before M2 server work starts.
+
+## Connection
+
+- TCP. The server listens on `127.0.0.1:7379` by default (`--host`, `--port`).
+- Text is UTF-8.
+- The client sends one command per line. The server sends exactly one reply
+  per command, in the same order the commands arrived.
+- A client may send several commands without waiting for replies
+  (pipelining). Replies still come back one per command, in order.
+- Either side may close the connection at any time. If a client disconnects
+  with a transaction open, the server rolls it back.
+
+## Requests
+
+A request is one line:
+
+```text
+VERB<TAB>arg1<TAB>arg2...<LF>
+```
+
+- Lines end with LF (`\n`). A CR right before the LF is ignored, so CRLF
+  works too.
+- Fields are separated by a single TAB. Two TABs in a row mean an empty
+  field in between.
+- The verb is case-insensitive: `get`, `Get` and `GET` are the same.
+  Arguments are case-sensitive.
+- An empty line is ignored and gets no reply.
+- Keys must be non-empty and may not contain TAB, CR or LF.
+- The **last** argument of `SET` is the rest of the line after the key, so
+  a value may contain TABs. No value may contain CR or LF.
+
+Example, with `→` standing for a TAB:
+
+```text
+SET→greeting→hello world
+GET→greeting
+```
+
+## Replies
+
+Every reply line starts with a marker that says what kind it is, so a
+client never has to guess.
+
+| Starts with | Kind | Example | Meaning |
+|---|---|---|---|
+| `OK` | status | `OK` | The command worked and has nothing to return. |
+| `PONG` | status | `PONG` | Reply to `PING`. |
+| `ERR ` | error | `ERR not found` | The command failed. The text after `ERR ` explains why. |
+| `=` | value | `=hello world` | One value. Everything after `=` is the value, which may be empty (`=`). |
+| `NIL` | no value | `NIL` | The key (or snapshot entry) does not exist. |
+| `*N` | list | `*2` | N value lines follow, each starting with `=`. `*0` is an empty list. |
+
+Why the `=` prefix: a stored value can be any text, including the text
+`OK`, `ERR boom` or `*3`. Without a prefix, `GET` on such a key would look
+like a status, an error or a list header. With it, a client reads the marker
+and knows exactly what it got.
+
+A failed command never changes the database, except where its entry below
+says otherwise.
+
+## Commands
+
+### Keys
+
+| Command | Reply | Errors |
+|---|---|---|
+| `SET key value` | `OK` | `ERR usage: SET key value`, `ERR key may not contain a tab` |
+| `GET key` | `=value` or `NIL` | `ERR usage: GET key` |
+| `DEL key` | `OK` | `ERR not found` |
+| `COUNT` | `=N`, the number of keys | |
+| `KEYS` | `*N` then one `=key` line per key | |
+
+### Snapshots
+
+Snapshot ids are server-wide: a snapshot taken by one client can be read or
+restored by any other.
+
+| Command | Reply | Errors |
+|---|---|---|
+| `SNAPSHOT` | `=id` (1, 2, 3, ...) | |
+| `SGET id key` | `=value` or `NIL` | `ERR bad snapshot id`, `ERR no such snapshot` |
+| `RESTORE id` | `OK` | `ERR bad snapshot id`, `ERR no such snapshot` |
+
+### Transactions
+
+Transactions belong to one connection. Other clients never see another
+connection's open transaction. The exact isolation rules (what a client sees
+of other clients' commits while its transaction is open, and `ERR conflict`
+on commit) arrive in M4.
+
+| Command | Reply | Errors |
+|---|---|---|
+| `BEGIN` | `OK`. Transactions can nest. | |
+| `COMMIT` | `OK` | `ERR no transaction` |
+| `ROLLBACK` | `OK` | `ERR no transaction` |
+| `DEPTH` | `=N`, open transactions on this connection | |
+
+With `--data`, writes inside a transaction reach the write-ahead log only
+when the outermost `COMMIT` succeeds.
+
+### Persistence
+
+`SAVE` and `LOAD` paths are on the **server's** filesystem, not the client's.
+
+| Command | Reply | Errors |
+|---|---|---|
+| `SAVE path` | `=N`, keys written | `ERR usage: SAVE path`, `ERR cannot write file` |
+| `LOAD path` | `=N`, keys loaded | `ERR no such file`, `ERR corrupt file` |
+| `COMPACT` | `OK` | `ERR no data dir (start with --data DIR)`, `ERR not allowed inside a transaction`, `ERR cannot write snapshot` |
+
+### Server
+
+| Command | Reply |
+|---|---|
+| `PING` | `PONG` |
+| `INFO` | `*N` then one `=field<TAB>value` line per field (below) |
+| `QUIT` | `OK`, then the server closes the connection |
+
+`INFO` always includes these fields, in this order. The server may add more
+after them, so clients should ignore fields they don't know.
+
+| Field | Example | Meaning |
+|---|---|---|
+| `version` | `2.0.0` | vitakv version |
+| `vita_ref` | `41a15b3` | Vita commit the server was built with |
+| `keys` | `42` | Same as `COUNT` |
+| `clients` | `3` | Open connections, including this one |
+| `data_dir` | `/var/lib/vitakv` | `--data` directory, or empty when in-memory |
+| `sync` | `always` | WAL sync mode: `always`, `interval`, or `off` when in-memory |
+
+### Errors any command can get
+
+| Error | When |
+|---|---|
+| `ERR unknown command` | The verb is not one of the above. |
+| `ERR usage: ...` | Wrong number of arguments. The text shows the right form. |
+| `ERR line too long` | The request line is over the server's limit. The server replies and then closes the connection. |
+| `ERR cannot write log` | The write-ahead log could not be written. The write did not happen. |
+
+## Example session
+
+`C:` is the client, `S:` the server, and `→` a TAB.
+
+```text
+C: PING
+S: PONG
+C: SET→a→1
+S: OK
+C: SNAPSHOT
+S: =1
+C: SET→a→2
+S: OK
+C: BEGIN
+S: OK
+C: DEL→a
+S: OK
+C: GET→a
+S: NIL
+C: ROLLBACK
+S: OK
+C: GET→a
+S: =2
+C: SGET→1→a
+S: =1
+C: SET→note→OK
+S: OK
+C: GET→note
+S: =OK
+C: KEYS
+S: *2
+S: =a
+S: =note
+C: FROB
+S: ERR unknown command
+C: QUIT
+S: OK
+```
+
+## Differences from the stdin CLI
+
+The stdin CLI keeps its current format. The network protocol differs in a
+few places so replies are never ambiguous:
+
+| | stdin CLI | Protocol |
+|---|---|---|
+| Argument separator | spaces | TAB |
+| A value | `hello` | `=hello` |
+| Missing key | `(nil)` | `NIL` |
+| `SNAPSHOT` | `SNAPSHOT 1` | `=1` |
+| `SAVE` / `LOAD` | `OK 3` | `=3` |
+| `KEYS` | one key per line, or `(empty)` | `*N` then `=key` lines |
+| `QUIT` | no reply | `OK` |
+
+## Open questions for review
+
+1. **The `=` and `NIL` prefixes.** The roadmap says replies are `OK`,
+   `ERR <message>`, or a value. This draft adds `=` in front of every value
+   and `NIL` for a missing key, so a stored `OK` or `ERR ...` can't be
+   mistaken for a status. Croissant to confirm.
+2. **Line length limit.** The server needs one so a client can't make it
+   buffer forever. The number is up to the server implementation; once
+   picked, it goes here.
+3. **Snapshots across clients.** This draft makes snapshot ids server-wide.
+   If they should be per connection like transactions, the Snapshots section
+   changes.
