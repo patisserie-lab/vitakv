@@ -34,9 +34,14 @@
     bad ? { Result::Err("corrupt file") }! { Result::Ok(s) }
 }
 
+// file::try_write returns a Result, so a bad path (missing parent, no
+// permission, a directory, a read-only file, ...) becomes ERR instead of
+// killing the process (VITA_NOTES VN-015, VN-016).
 @fn save(path: str, s: store::Store) -> Result<usize, str> {
-    file::write(path, encode(s));
-    Result::Ok(store::size(s))
+    file::try_write(path, encode(s)) => {
+        Result::Ok(_) => Result::Ok(store::size(s)),
+        Result::Err(_) => Result::Err("cannot write file"),
+    }
 }
 
 // file::read terminates the program on failure, so check first.

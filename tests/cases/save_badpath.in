@@ -1,0 +1,4 @@
+SET k v
+SAVE /nonexistent_dir/x.db
+GET k
+COUNT

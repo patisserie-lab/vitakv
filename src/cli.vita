@@ -105,6 +105,7 @@ fn do_load(d: db::Db, path: str) -> Step {
 }
 
 fn do_save(d: db::Db, path: str) -> Step {
+    ? path.byte_len() == 0 { return fail(d, "usage: SAVE path"); }
     persist::save(path, db::current(d)) => {
         Result::Ok(n) => say(d, str::format("OK {}", n)),
         Result::Err(e) => fail(d, e),
