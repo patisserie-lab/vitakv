@@ -99,6 +99,38 @@ jobs:
           chmod +x vitac-bin/vitac
           VITAC="$PWD/vitac-bin/vitac" ./run_tests.sh
 
+  server:
+    name: Server e2e (native ${{ matrix.opt }} + interpreter)
+    needs: vitac
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        opt: [-O0, -O2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Clang/LLVM 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18 lld-18 libclang-rt-18-dev
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: vitac
+          path: vitac-bin
+
+      - name: Run server tests (vitakv-server + vitakv-cli)
+        env:
+          OPT: ${{ matrix.opt }}
+        run: |
+          chmod +x vitac-bin/vitac
+          VITAC="$PWD/vitac-bin/vitac" bash tests/server/run_server_tests.sh
+
   kill9:
     name: kill -9 recovery (${{ matrix.name }})
     needs: vitac
