@@ -8,7 +8,7 @@
 //
 // Operations: SET k v (tabs allowed in v; drops any expiry) | DEL k (no-op
 // when absent) | CLEAR | PUT k kind exp value (a whole entry, persist v2
-// line) | INCRBY k n
+// line) | INCRBY k n | LPUSH k v... | RPUSH k v... | LPOP k | RPOP k
 //
 // run() expects a store already purged of expired keys at `now`.
 
@@ -76,6 +76,59 @@ fn incrby(s: store::Store, key: str, by_text: str) -> Res {
     }
 }
 
+// ---- containers -------------------------------------------------------
+
+// The elements of `key` if it is a `kind` (none when absent).
+@fn elements(s: store::Store, key: str, kind: str) -> Result<str[], str> {
+    $k = store::kind_of(s, key);
+    ? k == "" { return Result::Ok([""; 0]); }
+    ? k != kind { return Result::Err(wrong_type()); }
+    Result::Ok(store::items(store::get(s, key).unwrap()))
+}
+
+// Stores `items` as `key`, keeping its expiry; no items deletes the key.
+fn store_items(s: store::Store, key: str, kind: str, parts: str[]) -> store::Store {
+    parts.len() == 0 ? { store::delete(s, key) }! {
+        store::put_entry(s, key, kind, store::join(parts), store::exp_of(s, key))
+    }
+}
+
+// ---- lists ------------------------------------------------------------
+
+// f = [verb, key, v1, v2, ...]. LPUSH adds each value at the head in turn
+// (so `LPUSH k a b` gives b, a); RPUSH at the tail.
+fn push(s: store::Store, f: str[], head: bool) -> Res {
+    ? f.len() < 3 { return fail(s, "bad operation"); }
+    elements(s, f[1], "list") => {
+        Result::Ok(old) => {
+            $add = f.len() - 2;
+            $n = old.len();
+            $r = [""; n + add];
+            * i: 0usize..add {
+                head ? { r[add - 1 - i] = f[2 + i]; }! { r[n + i] = f[2 + i]; };
+            }
+            * i: 0usize..n {
+                head ? { r[add + i] = old[i]; }! { r[i] = old[i]; };
+            }
+            ok(store_items(s, f[1], "list", r), value(str::format("{}", n + add)))
+        },
+        Result::Err(e) => fail(s, e),
+    }
+}
+
+fn pop(s: store::Store, key: str, head: bool) -> Res {
+    elements(s, key, "list") => {
+        Result::Ok(old) => {
+            $n = old.len();
+            ? n == 0 { return same(s, "NIL\n"); }
+            $r = [""; n - 1];
+            * i: 0usize..(n - 1) { r[i] = head ? { old[i + 1] }! { old[i] }; }
+            ok(store_items(s, key, "list", r), value(head ? { old[0] }! { old[n - 1] }))
+        },
+        Result::Err(e) => fail(s, e),
+    }
+}
+
 // ---- dispatch ---------------------------------------------------------
 
 @fn run(s: store::Store, op: str, now: i64) -> Res {
@@ -93,6 +146,10 @@ fn incrby(s: store::Store, key: str, by_text: str) -> Res {
             Result::Err(e) => fail(s, e),
         },
         "INCRBY" => f.len() != 3 ? { fail(s, "bad operation") }! { incrby(s, k, f[2]) },
+        "LPUSH" => push(s, f, true),
+        "RPUSH" => push(s, f, false),
+        "LPOP" => pop(s, k, true),
+        "RPOP" => pop(s, k, false),
         _ => fail(s, "bad operation"),
     }
 }

@@ -194,6 +194,71 @@ fn do_type(c: Conn, sh: Shared, f: str[]) -> Out {
     out(c, sh, value(k == "" ? { "none" }! { k }))
 }
 
+// The operation line for a request: canonical verb, then fields 1.. as is.
+fn op_line(verb: str, f: str[]) -> str {
+    $r = verb;
+    * i: 1usize..f.len() { r = str::format("{}\t{}", r, f[i]); }
+    r
+}
+
+// `*N` then one `=item` line per element.
+fn list_reply(parts: str[]) -> str {
+    $r = str::format("*{}\n", parts.len());
+    * p: parts { r = str::format("{}={}\n", r, p); }
+    r
+}
+
+// LPUSH k v... | RPUSH k v... | LPOP k | RPOP k
+fn do_list_write(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
+    $push = verb == "LPUSH" || verb == "RPUSH";
+    ? (push && f.len() < 3) || (!push && f.len() != 2) || f[1].byte_len() == 0 {
+        return usage(c, sh, push ? { str::format("{} key value [value ...]", verb) }! { str::format("{} key", verb) });
+    }
+    write(c, sh, op_line(verb, f))
+}
+
+fn do_llen(c: Conn, sh: Shared, f: str[]) -> Out {
+    ? f.len() != 2 || f[1].byte_len() == 0 { return usage(c, sh, "LLEN key"); }
+    ops::elements(view(c, sh), f[1], "list") => {
+        Result::Ok(p) => out(c, sh, value(str::format("{}", p.len()))),
+        Result::Err(e) => out(c, sh, err(e)),
+    }
+}
+
+// Clamps a Redis-style index (negative counts from the end) to 0..=n.
+fn clamp_index(i: i64, n: usize) -> usize {
+    $len = i64::from(n);
+    $j = i < 0i64 ? { i + len }! { i };
+    j < 0i64 ? { 0usize }! { j > len ? { n }! { usize::from(j) } }
+}
+
+// LRANGE k start stop: elements start..=stop; negative indexes count from
+// the end (-1 is the last).
+fn do_lrange(c: Conn, sh: Shared, f: str[]) -> Out {
+    ? f.len() != 4 || f[1].byte_len() == 0 { return usage(c, sh, "LRANGE key start stop"); }
+    $a = ops::parse_int(f[2]);
+    $b = ops::parse_int(f[3]);
+    ? a.is_err() || b.is_err() { return out(c, sh, err("not an integer")); }
+    ops::elements(view(c, sh), f[1], "list") => {
+        Result::Ok(p) => {
+            $n = p.len();
+            $from = clamp_index(a.unwrap(), n);
+            // stop is inclusive: clamp stop + 1 (stop = -1 means n).
+            $stop = b.unwrap();
+            $to = stop < 0i64 ? {
+                stop + 1i64 == 0i64 ? { n }! { clamp_index(stop + 1i64, n) }
+            }! {
+                stop >= i64::from(n) ? { n }! { usize::from(stop) + 1 }
+            };
+            $m = from < to ? { to - from }! { 0usize };
+            $r = [""; m];
+            * i: 0usize..m { r[i] = p[from + i]; }
+            out(c, sh, list_reply(r))
+        },
+        Result::Err(e) => out(c, sh, err(e)),
+    }
+}
+
 // INCR k | DECR k | INCRBY k n | DECRBY k n
 fn do_incr(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
     $by = verb == "INCR" || verb == "DECR";
@@ -453,6 +518,12 @@ fn do_info(c: Conn, sh: Shared, clients: usize) -> Out {
         "DECR" => do_incr(c, sh, f, verb),
         "INCRBY" => do_incr(c, sh, f, verb),
         "DECRBY" => do_incr(c, sh, f, verb),
+        "LPUSH" => do_list_write(c, sh, f, verb),
+        "RPUSH" => do_list_write(c, sh, f, verb),
+        "LPOP" => do_list_write(c, sh, f, verb),
+        "RPOP" => do_list_write(c, sh, f, verb),
+        "LLEN" => do_llen(c, sh, f),
+        "LRANGE" => do_lrange(c, sh, f),
         "COUNT" => out(c, sh, value(str::format("{}", store::size(view(c, sh))))),
         "KEYS" => do_keys(c, sh),
         "SNAPSHOT" => do_snapshot(c, sh),

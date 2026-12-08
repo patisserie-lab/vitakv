@@ -115,7 +115,79 @@ def test_incr(args):
     c.close()
     srv.stop()
 
-SECTIONS = {"incr": test_incr}
+# ---- lists (#28) ----------------------------------------------------------
+
+def test_lists(args):
+    data = tempfile.mkdtemp(prefix="vkv-types-list-")
+    srv = Server(args.server, data)
+    a, b = Conn(srv.port), Conn(srv.port)
+    check("rpush new", a.cmd("RPUSH\tl\ta\tb"), "=2\n")
+    check("lpush", a.cmd("LPUSH\tl\tx\ty"), "=4\n")
+    check("lrange all", b.cmd("LRANGE\tl\t0\t-1"), "*4\n=y\n=x\n=a\n=b\n")
+    check("type list", b.cmd("TYPE\tl"), "=list\n")
+    check("llen", b.cmd("LLEN\tl"), "=4\n")
+    check("llen missing", b.cmd("LLEN\tnope"), "=0\n")
+    check("lrange 1 2", b.cmd("LRANGE\tl\t1\t2"), "*2\n=x\n=a\n")
+    check("lrange -2 -1", b.cmd("LRANGE\tl\t-2\t-1"), "*2\n=a\n=b\n")
+    check("lrange -100 100", b.cmd("LRANGE\tl\t-100\t100"), "*4\n=y\n=x\n=a\n=b\n")
+    check("lrange start>stop", b.cmd("LRANGE\tl\t3\t1"), "*0\n")
+    check("lrange start past end", b.cmd("LRANGE\tl\t9\t20"), "*0\n")
+    check("lrange stop -5", b.cmd("LRANGE\tl\t0\t-5"), "*0\n")
+    check("lrange missing", b.cmd("LRANGE\tnope\t0\t-1"), "*0\n")
+    check("lrange bad index", b.cmd("LRANGE\tl\t0\tx"), "ERR not an integer\n")
+    check("lpop", a.cmd("LPOP\tl"), "=y\n")
+    check("rpop", a.cmd("RPOP\tl"), "=b\n")
+    check("after pops", b.cmd("LRANGE\tl\t0\t-1"), "*2\n=x\n=a\n")
+    check("pop missing", a.cmd("LPOP\tnope"), "NIL\n")
+    a.cmd("LPOP\tl"); a.cmd("LPOP\tl")
+    check("empty list deleted", b.cmd("TYPE\tl"), "=none\n")
+    check("empty list: LLEN 0", b.cmd("LLEN\tl"), "=0\n")
+    check("values with = and OK", a.cmd("RPUSH\tw\t=x\tOK\t*3\t"), "=4\n")
+    check("lrange odd values", b.cmd("LRANGE\tw\t0\t-1"), "*4\n==x\n=OK\n=*3\n=\n")
+    check("lowercase verb", a.cmd("rpush\tw\tz"), "=5\n")
+    check("push usage", a.cmd("LPUSH\tl"), "ERR usage: LPUSH key value [value ...]\n")
+    check("pop usage", a.cmd("RPOP\tl\tx"), "ERR usage: RPOP key\n")
+    check("lrange usage", a.cmd("LRANGE\tl\t0"), "ERR usage: LRANGE key start stop\n")
+    # Wrong type, both ways.
+    a.cmd("SET\ts\tv")
+    for cmd in ["LPUSH\ts\tx", "RPUSH\ts\tx", "LPOP\ts", "RPOP\ts", "LLEN\ts", "LRANGE\ts\t0\t-1"]:
+        check(f"wrong type: {cmd.split(chr(9))[0]} on string", a.cmd(cmd), "ERR wrong type\n")
+    check("wrong type: string unchanged", a.cmd("GET\ts"), "=v\n")
+    check("wrong type: GET on list", a.cmd("GET\tw"), "ERR wrong type\n")
+    check("wrong type: INCR on list", a.cmd("INCR\tw"), "ERR wrong type\n")
+    check("SET replaces a list", a.cmd("SET\tw\tplain"), "OK\n")
+    check("SET replaced: type", a.cmd("TYPE\tw"), "=string\n")
+    a.cmd("RPUSH\td\t1"); check("DEL a list", a.cmd("DEL\td"), "OK\n")
+
+    # Transactions: pushes are re-run at COMMIT, so both survive.
+    a.cmd("RPUSH\tq\tstart")
+    a.cmd("BEGIN"); b.cmd("BEGIN")
+    check("txn: A push (private)", a.cmd("RPUSH\tq\tA"), "=2\n")
+    check("txn: B push (private)", b.cmd("RPUSH\tq\tB"), "=2\n")
+    check("txn: A sees own push", a.cmd("LRANGE\tq\t0\t-1"), "*2\n=start\n=A\n")
+    a.cmd("COMMIT"); b.cmd("COMMIT")
+    check("txn: both pushes", a.cmd("LRANGE\tq\t0\t-1"), "*3\n=start\n=A\n=B\n")
+    a.cmd("BEGIN"); a.cmd("LPOP\tq"); a.cmd("BEGIN"); a.cmd("RPUSH\tq\tdrop"); a.cmd("ROLLBACK"); a.cmd("COMMIT")
+    check("txn: nested rollback", b.cmd("LRANGE\tq\t0\t-1"), "*2\n=A\n=B\n")
+    a.cmd("BEGIN"); a.cmd("RPUSH\tq\tC")
+    b.cmd("SET\tq\tnow-a-string")
+    check("txn: commit onto changed type fails", a.cmd("COMMIT"), "ERR wrong type\n")
+    check("txn: still open", a.cmd("DEPTH"), "=1\n")
+    a.cmd("ROLLBACK")
+    check("txn: string untouched", b.cmd("GET\tq"), "=now-a-string\n")
+    # A bigger list, for the WAL and snapshot.
+    for i in range(30):
+        a.cmd(f"RPUSH\tbig\tv{i}\tw{i}")
+    a.cmd("LPOP\tbig")
+    a.close(); b.close()
+    srv = durability("lists", args, srv, data)
+    c = Conn(srv.port)
+    check("lists after restart", c.cmd("LRANGE\tbig\t0\t1"), "*2\n=w0\n=v1\n")
+    check("push after restart", c.cmd("RPUSH\tbig\tend"), "=60\n")
+    c.close()
+    srv.stop()
+
+SECTIONS = {"incr": test_incr, "lists": test_lists}
 
 def main():
     ap = argparse.ArgumentParser()

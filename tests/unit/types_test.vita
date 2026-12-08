@@ -69,6 +69,23 @@ fn main() {
         store::exp_of(after(store::put_entry(e, "k", "string", "1", 5000i64), "SET\tk\t2"), "k")), "0");
     t = check(t, "del missing is a no-op", str::format("{}", ops::run(e, "DEL\tk", 0i64).changed), "false");
 
+    // ---- lists ----
+    t = check(t, "lpush order", store::get(after(e, "LPUSH\tl\ta\tb\tc"), "l").unwrap(), "c\tb\ta\t");
+    t = check(t, "rpush order", store::get(after(e, "RPUSH\tl\ta\tb\tc"), "l").unwrap(), "a\tb\tc\t");
+    t = check(t, "push reply", run(after(e, "RPUSH\tl\ta"), "LPUSH\tl\tb\tc"), "=3\n");
+    $l = after(e, "RPUSH\tl\ta\t\tc");
+    t = check(t, "empty element kept", str::format("{}", store::items(store::get(l, "l").unwrap()).len()), "3");
+    t = check(t, "lpop", run(l, "LPOP\tl"), "=a\n");
+    t = check(t, "rpop", run(l, "RPOP\tl"), "=c\n");
+    t = check(t, "pop empty element", run(after(l, "LPOP\tl"), "LPOP\tl"), "=\n");
+    t = check(t, "pop missing", run(e, "RPOP\tl"), "NIL\n");
+    t = check(t, "pop missing unchanged", str::format("{}", ops::run(e, "RPOP\tl", 0i64).changed), "false");
+    t = check(t, "last pop deletes", str::format("{}", store::has(after(after(e, "RPUSH\tl\tx"), "RPOP\tl"), "l")), "false");
+    t = check(t, "push keeps expiry", str::format("{}",
+        store::exp_of(after(store::put_entry(e, "l", "list", "a\t", 7000i64), "RPUSH\tl\tb"), "l")), "7000");
+    t = check(t, "push on string", run(store::put(e, "s", "x"), "LPUSH\ts\ta"), "ERR wrong type");
+    t = check(t, "list replay", persist::encode(replay(l)), persist::encode(l));
+
     // ---- expiry ----
     $x = store::put_entry(store::put_entry(store::put(e, "a", "1"), "b", "string", "2", 1000i64), "c", "string", "3", 2000i64);
     t = check(t, "purge before deadline", str::format("{}", store::size(store::purge(x, 999i64))), "3");

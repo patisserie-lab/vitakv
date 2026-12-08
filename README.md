@@ -213,6 +213,7 @@ type replies `ERR wrong type`.
 | Type | Commands |
 |---|---|
 | string | `SET`, `GET`, `INCR`, `DECR`, `INCRBY`, `DECRBY` |
+| list | `LPUSH`, `RPUSH`, `LPOP`, `RPOP`, `LLEN`, `LRANGE` |
 | any | `DEL`, `TYPE`, `KEYS`, `COUNT` |
 
 Every write is logged as the key's resulting entry (type, contents and
