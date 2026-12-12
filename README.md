@@ -471,7 +471,7 @@ MODE=run WALIO=1 tests/crash/run_crash.sh      # interpreter, walio backend
 | `OPS`, `MAX_DELAY` | `3000`, `0.01` (`0.4` with `MODE=run`) | Writes per burst, and the longest wait in seconds before the kill |
 
 CI (`.github/workflows/ci.yml`) runs on every PR and on every push to `main`.
-It has 10 jobs, and all of them are required to merge:
+It runs 14 checks (jobs and matrix entries), and all 14 are required to merge:
 
 - `Build vitac` at `VITA_REF`
 - `Tests` at native `-O0` and `-O2`: the cases and the unit tests
@@ -480,6 +480,8 @@ It has 10 jobs, and all of them are required to merge:
 - `walio FFI backend` at `-O0` and `-O2`: `WALIO=1` cases, `WALIO=1` server e2e,
   `dirsync.sh`, `appendfail.sh`, and `kill -9` with walio (native 30 rounds,
   interpreter 5)
+- `Replication` at native `-O2`, native `-O0`, interpreter and `walio -O2`:
+  the leader/follower tests (`tests/repl/run_repl_tests.sh`)
 - `kill -9 recovery` at native `-O2` (100 rounds), native `-O0` (50) and
   interpreter (10). A failure uploads an artifact with the seed, the vitakv
   and Vita commits and the data dir
@@ -570,7 +572,7 @@ VITA_NOTES.md        language oddities we found
 - Work on a branch and open a pull request. Croissant reviews and
   squash-merges.
 - CI must be green. `main` is protected: a PR must be up to date with `main`
-  and pass all 10 required CI jobs.
+  and pass all 14 required CI checks.
 - Keep commits small and focused, and add a test for new behavior. If you
   change the wire protocol, update [`PROTOCOL.md`](PROTOCOL.md) in the same PR.
 - Found something odd in Vita? Add a VN entry to
