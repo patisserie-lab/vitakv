@@ -53,6 +53,9 @@ class Entry:
         return Entry(self.kind, copy.copy(self.val) if self.kind != "hash" else [list(p) for p in self.val],
                      self.exp, self.vol)
 
+    def __repr__(self):
+        return f"Entry({self.kind!r}, {self.val!r}, {self.exp}, {self.vol})"
+
     def items(self):
         """Elements as stored (hash: field, value, field, value, ...)."""
         if self.kind == "hash":
@@ -290,6 +293,18 @@ class Model:
             return any(q > b for q in self.mod.values())
         return any(self.mod.get(k, 0) > b for k in keys)
 
+    def fork(self):
+        """Cheap independent copy. Stores are never changed in place (every
+        write builds a new dict, see run_op/clone), so they are shared."""
+        m = copy.copy(self)
+        m.snaps, m.files, m.mod = dict(self.snaps), dict(self.files), dict(self.mod)
+        m.conns = {}
+        for cid, c in self.conns.items():
+            d = copy.copy(c)
+            d.frames, d.ops, d.marks = list(c.frames), list(c.ops), list(c.marks)
+            m.conns[cid] = d
+        return m
+
     # ---- connections ----------------------------------------------------
     def connect(self):
         c = Conn(self.next_conn)
@@ -307,13 +322,12 @@ class Model:
         c.frames, c.view, c.ops, c.marks, c.base = [], None, [], [], None
 
     def expire_volatile(self):
+        """Short deadlines have passed: drop those keys from the committed
+        store. Open transactions keep them: they read as of BEGIN (#72)."""
         dead = [k for k, e in self.committed.items() if e.vol]
         if dead:
             self.note(dead)       # expiry counts as a commit (#72)
-        for st in [self.committed] + [c.view for c in self.conns.values() if c.view is not None] \
-                + [f for c in self.conns.values() for f in c.frames]:
-            for k in [k for k, e in st.items() if e.vol]:
-                del st[k]
+            self.committed = {k: e for k, e in self.committed.items() if not e.vol}
 
     def view(self, c):
         return c.view if c.depth else self.committed
