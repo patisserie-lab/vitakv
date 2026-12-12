@@ -145,6 +145,32 @@ fn flush(c: Client) -> Client {
     c
 }
 
+// Length of the line that ends at the LF at index `at`, not counting the
+// LF or a CR right before it (PROTOCOL.md: the limit excludes the ending).
+fn line_len(input: bytes::Bytes, at: usize) -> usize {
+    ? at > 0 {
+        input.get(at - 1) => {
+            Result::Ok(b) => { ? b == 13 { return at - 1; } },
+            Result::Err(_) => {},
+        };
+    }
+    at
+}
+
+// A line without its LF yet is too long only once it cannot still fit: a
+// trailing CR may be the start of a CRLF ending.
+fn pending_too_long(input: bytes::Bytes) -> bool {
+    $n = input.len();
+    ? n <= 1048576 { return false; }
+    ? n == 1048577 {
+        input.get(n - 1) => {
+            Result::Ok(b) => { return b != 13; },
+            Result::Err(_) => {},
+        };
+    }
+    true
+}
+
 // Handle complete lines in the input buffer.
 @struct Handled { client: Client, shared: proto::Shared }
 
@@ -154,7 +180,8 @@ fn handle_lines(c: Client, sh: proto::Shared, clients: usize) -> Handled {
     * go {
         c.input.find(nl) => {
             Result::Ok(at) => {
-                ? at > 1048576 {
+                // The limit counts the line without its ending, LF or CRLF.
+                ? line_len(c.input, at) > 1048576 {
                     c = queue(c, "ERR line too long\n");
                     c.close_after_write = true;
                     go = false;
@@ -181,7 +208,7 @@ fn handle_lines(c: Client, sh: proto::Shared, clients: usize) -> Handled {
                 }
             },
             Result::Err(_) => {
-                ? c.input.len() > 1048576 {
+                ? pending_too_long(c.input) {
                     c = queue(c, "ERR line too long\n");
                     c.close_after_write = true;
                 }
@@ -206,7 +233,7 @@ fn read_client(c: Client, sh: proto::Shared, clients: usize) -> Handled {
                     // long line is not rescanned after every chunk (that was
                     // quadratic, and slow in the interpreter).
                     ? chunk.find(bytes::Bytes::from_utf8("\n")).is_err() {
-                        ? c.input.len() > 1048576 {
+                        ? pending_too_long(c.input) {
                             c = queue(c, "ERR line too long\n");
                             c.close_after_write = true;
                         }

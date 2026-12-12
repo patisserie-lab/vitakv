@@ -11,6 +11,7 @@
 // set, expiry is absolute Unix milliseconds (0 = none) and value is the
 // store text (store.vita), last so it may contain tabs.
 
+#stdlib::bytes;
 #stdlib::file;
 #stdlib::string;
 #store;
@@ -84,11 +85,15 @@
     }
 }
 
-// file::read terminates the program on failure, so check first.
+// file::read terminates the program on non-UTF-8 content (VN-025), so read
+// bytes and validate UTF-8 here: such a file is `ERR corrupt file` (#80).
 @fn load(path: str) -> Result<store::Store, str> {
-    file::is_file(path) ? {
-        decode(file::read(path))
-    }! {
-        Result::Err("no such file")
+    ? !file::is_file(path) { return Result::Err("no such file"); }
+    file::read_bytes(path) => {
+        Result::Ok(b) => b.to_utf8() => {
+            Result::Ok(text) => decode(text),
+            Result::Err(_) => Result::Err("corrupt file"),
+        },
+        Result::Err(_) => Result::Err("no such file"),
     }
 }
