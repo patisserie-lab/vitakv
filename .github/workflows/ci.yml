@@ -142,6 +142,27 @@ jobs:
           OPT: ${{ matrix.opt }}
         run: VITAC="$PWD/vitac-bin/vitac" bash tests/client/run_client_tests.sh
 
+      # Differential fuzz vs tests/fuzz/proto_model.py (#31): every type, TTL,
+      # SCAN, transactions, kill -9 + WAL recovery per round.
+      - name: Protocol model fuzz (native, then interpreter)
+        env:
+          OPT: ${{ matrix.opt }}
+        run: |
+          export VITAC="$PWD/vitac-bin/vitac" ARTIFACTS="$RUNNER_TEMP/proto-fuzz"
+          export SEED=$(( (RANDOM << 15) | RANDOM ))
+          echo "seed=$SEED vitakv=$GITHUB_SHA vita=$(cat VITA_REF) opt=$OPT"
+          MODE=native ITERATIONS=30 bash tests/fuzz/run_proto_fuzz.sh
+          MODE=run ITERATIONS=5 bash tests/fuzz/run_proto_fuzz.sh
+
+      - name: Upload fuzz failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proto-fuzz-failure${{ matrix.opt }}
+          path: ${{ runner.temp }}/proto-fuzz
+          if-no-files-found: ignore
+          retention-days: 14
+
   walio:
     name: walio FFI backend (native ${{ matrix.opt }})
     needs: vitac
@@ -285,6 +306,17 @@ jobs:
           export SEED=$(( (RANDOM << 15) | RANDOM )) ARTIFACTS="$RUNNER_TEMP/kill9-artifacts"
           echo "seed=$SEED vitakv=$GITHUB_SHA vita=$(cat VITA_REF) mode=$MODE opt=$OPT" | tee "$TMPDIR/REPRO.txt"
           VITAC="$PWD/vitac-bin/vitac" ITERATIONS="${{ matrix.rounds }}" tests/crash/run_crash.sh
+
+      # Same over TCP with every M3 type and TTLs (kill9_server.py, #31).
+      - name: Run kill -9 harness (server, typed writes)
+        env:
+          MODE: ${{ matrix.mode }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          export TMPDIR="$RUNNER_TEMP/kill9"; mkdir -p "$TMPDIR"
+          export SEED=$(( (RANDOM << 15) | RANDOM )) ARTIFACTS="$RUNNER_TEMP/kill9-artifacts"
+          echo "seed=$SEED vitakv=$GITHUB_SHA vita=$(cat VITA_REF) mode=$MODE opt=$OPT target=server" | tee -a "$TMPDIR/REPRO.txt"
+          TARGET=server VITAC="$PWD/vitac-bin/vitac" ITERATIONS="$(( ${{ matrix.rounds }} / 2 ))" tests/crash/run_crash.sh
 
       - name: Upload failing data dir
         if: failure()
