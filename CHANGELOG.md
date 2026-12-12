@@ -12,6 +12,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
 - CI: every `apt-get` in the workflows now runs with `-o Acquire::Retries=3`,
   so transient mirror errors are retried (#106).
 
+### Documentation
+
+- PROTOCOL.md, README and ARCHITECTURE: over the 1022-client limit, a refused
+  client may get `ERR max clients reached` and then the close, or only a
+  connection reset; both mean the server is full.
+
 ## [2.0.0-rc.2] - 2026-12-12
 
 Second release candidate of vitakv v2.

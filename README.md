@@ -615,7 +615,9 @@ required check, but it runs once on a PR that touches `tests/bench`.
 - At most 1022 clients can be connected at once, because `net::poll_many`
   takes at most 1024 sockets (the listener and the replication link use the
   rest). Further connections get `ERR max clients reached` and are closed;
-  existing clients keep working
+  existing clients keep working. A refused client may also see only a
+  connection reset instead of the `ERR` line if it had already sent data;
+  both mean the server is full (see [`PROTOCOL.md`](PROTOCOL.md))
   ([#79](https://github.com/patisserie-lab/vitakv/issues/79)). A follower
   counts as a client of its leader.
 - The server polls one ready socket per turn, round-robin, so p99 latency
