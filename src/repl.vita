@@ -1,0 +1,171 @@
+// Follower side of replication (M5, PROTOCOL.md "Replication").
+//
+// A follower (vitakv-server --follow HOST:PORT) keeps one connection to its
+// leader, the link: it sends SYNC with its last applied seq, applies every
+// line the leader streams (proto::feed_line: REC, SNAP, HB), answers ACK
+// with its new seq, and reconnects with backoff when the link drops or no
+// heartbeat came for 5 s. server.vita polls the link socket next to its
+// clients and calls tick/read/flush; the leader side is proto.vita (SYNC,
+// ACK, feed) plus heartbeat() below.
+
+#stdlib::bytes;
+#stdlib::net;
+#stdlib::process;
+#stdlib::string;
+#proto;
+
+fn empty_bytes() -> bytes::Bytes { bytes::Bytes::from_utf8("") }
+
+// Sends as much of "output" as the socket takes now.
+@struct Sent { rest: bytes::Bytes, failed: bool }
+
+fn send_some(s: net::TcpStream, output: bytes::Bytes) -> Sent {
+    $go = output.len() > 0;
+    $failed = false;
+    * go {
+        // The C callback takes at most 1 MiB per send (hex-encoded).
+        $n = output.len() > 1000000 ? { 1000000 }! { output.len() };
+        $chunk = output.slice(0, n) => {
+            Result::Ok(b) => b,
+            Result::Err(_) => empty_bytes(),
+        };
+        // Via hex, so a chunk that splits a UTF-8 character is sent unchanged.
+        $buf = bytes::Buffer::from_hex(chunk.to_hex()) => {
+            Result::Ok(b) => b,
+            Result::Err(_) => bytes::Buffer::empty(),
+        };
+        s.try_send(buf) => {
+            Result::Ok(a) => a => {
+                net::TcpAttempt::WouldBlock => { go = false; },
+                net::TcpAttempt::Ready(sent) => {
+                    ? sent <= 0 { go = false; }! {
+                        output = output.slice(usize::from(sent), output.len()) => {
+                            Result::Ok(rest) => rest,
+                            Result::Err(_) => empty_bytes(),
+                        };
+                        go = output.len() > 0;
+                    }
+                },
+            },
+            Result::Err(_) => { failed = true; go = false; },
+        };
+    }
+    Sent { rest = output, failed = failed }
+}
+
+
+// The follower's connection to its leader. next_try/backoff: when to
+// reconnect (100 ms, doubling up to 2 s, reset once the leader sends a good
+// line); heard: when the leader last sent anything.
+@struct Link { s: net::TcpStream, input: bytes::Bytes, output: bytes::Bytes, up: bool, next_try: i64, backoff: i64, heard: i64 }
+
+@struct LinkSh { link: Link, shared: proto::Shared }
+
+fn drop(l: Link, why: str) -> Link {
+    ? l.up {
+        l.s.close();
+        process::error(str::format("vitakv-server: lost the leader ({}), reconnecting", why));
+    }
+    l.up = false;
+    l.input = empty_bytes();
+    l.output = empty_bytes();
+    l.next_try = proto::now_ms() + l.backoff;
+    l.backoff = l.backoff * 2i64 > 2000i64 ? { 2000i64 }! { l.backoff * 2i64 };
+    l
+}
+
+fn connect(l: Link, host: str, port: i64, sh: proto::Shared) -> Link {
+    net::TcpStream::connect(host, port) => {
+        Result::Ok(s) => {
+            l.s = s;
+            l.up = true;
+            l.heard = proto::now_ms();
+            l.input = empty_bytes();
+            l.output = bytes::Bytes::from_utf8(str::format("SYNC\t{}\n", proto::last_seq(sh)));
+            process::error(str::format("vitakv-server: following {}:{} from seq {}", host, port, proto::last_seq(sh)));
+            l = flush(l);
+        },
+        Result::Err(_) => { l = drop(l, ""); },
+    };
+    l
+}
+
+@fn flush(l: Link) -> Link {
+    ? !l.up || l.output.len() == 0 { return l; }
+    $r = send_some(l.s, l.output);
+    l.output = r.rest;
+    ? r.failed { l = drop(l, "send failed"); }
+    l
+}
+
+// Applies every complete line from the leader, then acknowledges.
+fn lines(l: Link, sh: proto::Shared) -> LinkSh {
+    $nl = bytes::Bytes::from_utf8("\n");
+    $applied = false;
+    $go = true;
+    * go {
+        l.input.find(nl) => {
+            Result::Ok(at) => {
+                $line: Result<str, str> = l.input.slice(0, at) => {
+                    Result::Ok(x) => x.to_utf8(),
+                    Result::Err(e) => Result::Err(e),
+                };
+                l.input = l.input.slice(at + 1, l.input.len()) => {
+                    Result::Ok(rest) => rest,
+                    Result::Err(_) => empty_bytes(),
+                };
+                line => {
+                    Result::Ok(text) => {
+                        $fd = proto::feed_line(sh, text);
+                        sh = fd.shared;
+                        ? fd.applied { applied = true; }
+                        ? fd.err.byte_len() > 0 { l = drop(l, fd.err); go = false; }! { l.backoff = 100i64; }
+                    },
+                    Result::Err(_) => { l = drop(l, "line from leader is not UTF-8"); go = false; },
+                };
+            },
+            Result::Err(_) => { go = false; },
+        };
+    }
+    ? l.up && applied {
+        l.output = l.output.concat(bytes::Bytes::from_utf8(str::format("ACK\t{}\n", proto::last_seq(sh))));
+    }
+    LinkSh { link = flush(l), shared = sh }
+}
+
+@fn read(l: Link, sh: proto::Shared) -> LinkSh {
+    l.s.try_recv(262144) => {
+        Result::Ok(a) => a => {
+            net::TcpAttempt::WouldBlock => {},
+            net::TcpAttempt::Ready(b) => {
+                ? b.len() == 0 { return LinkSh { link = drop(l, "connection closed"), shared = sh }; }
+                $chunk = b.freeze();
+                l.input = l.input.concat(chunk);
+                l.heard = proto::now_ms();
+                // Only a chunk with a newline can complete a line (a SNAP
+                // line can be large).
+                ? chunk.find(bytes::Bytes::from_utf8("\n")).is_ok() { return lines(l, sh); }
+            },
+        },
+        Result::Err(e) => { return LinkSh { link = drop(l, e), shared = sh }; },
+    };
+    LinkSh { link = l, shared = sh }
+}
+
+impl Link {
+    @fn new() -> Link {
+        .{ s = net::TcpStream { handle = 0 }, input = empty_bytes(), output = empty_bytes(), up = false,
+           next_try = 0i64, backoff = 100i64, heard = 0i64 }
+    }
+}
+
+// Once per loop: reconnect when due, drop a quiet link, publish link state.
+@fn tick(l: Link, sh: proto::Shared, host: str, port: i64) -> LinkSh {
+    $t = proto::now_ms();
+    ? !l.up && t >= l.next_try { l = connect(l, host, port, sh); }
+    ? l.up && t - l.heard > 5000i64 { l = drop(l, "no heartbeat for 5 s"); }
+    LinkSh { link = l, shared = proto::set_link(sh, l.up) }
+}
+
+// The leader's heartbeat line (about once a second to each replica).
+@fn heartbeat(sh: proto::Shared) -> str { str::format("HB\t{}\n", proto::last_seq(sh)) }
