@@ -21,13 +21,16 @@ non-empty request line, and must keep serving the other clients. Parts:
   D. disconnects: mid-line (the partial command must not run), mid-
      transaction (rolled back, no conflict left behind), with thousands of
      unread replies queued.
-  E. many connections (MANY, default 200, below the known 1024 poll limit),
-     each PINGs; INFO clients goes up and back down.
+  E. many connections (MANY, default 200): each PINGs; INFO clients goes up
+     and back down. With MANY > 1022 (opt-in) the first 1022 are served and
+     every later connection gets ERR max clients reached and is closed (#79);
+     afterwards the slots are freed and a new client is served.
+  After closing, INFO clients is polled for up to 60 s (fds take a few
+  seconds to come back, ~9 s in the interpreter).
   F. a pipeline of 20000 PINGs in one send.
 
 A canary connection PINGs between the parts. Per-reply waits are recorded;
 MAX_WAIT_MS=N turns a longer wait into a failure (server fairness).
-Known issues are reported as XFAIL (still printed; XPASS when fixed).
 
   proto_robust.py --server "CMD" [--seed S] [--rounds 3] [--clients 6] [--ops 300]
                   [--many 200] [--garbage 300] [--max-wait-ms N] [--artifacts DIR]
@@ -403,32 +406,106 @@ def info_clients(port, timeout):
     return int(m.group(1)) if m else -1
 
 
+MAX_CLIENTS = 1022   # PROTOCOL.md: further connections get ERR max clients reached (#79)
+
+
+def read_rest(c, wait):
+    """Everything left on the connection until the server closes it:
+    (bytes, closed). A reset counts as closed."""
+    c.s.settimeout(wait)
+    try:
+        while True:
+            d = c.s.recv(1 << 16)
+            if not d:
+                return c.buf, True
+            c.buf += d
+    except ConnectionResetError:
+        return c.buf, True
+    except (socket.timeout, OSError):
+        return c.buf, False
+
+
+def read_until_info(c):
+    """The INFO reply on an existing connection (header + its lines)."""
+    return c.reply()
+
+
 def part_e(args, port):
     n = args.many
-    known = "known: the server hangs at the poll_many limit (1024 connections)" if n >= 1000 else None
-    conns = []
-    to = min(args.timeout, 10.0) if known else args.timeout
-    try:
-        for _ in range(n):
-            conns.append(Raw(port, to))
+    limit = MAX_CLIENTS
+    if n <= limit:
+        conns = []
+        try:
+            for _ in range(n):
+                conns.append(Raw(port, args.timeout))
+            for c in conns:
+                c.send(b"PING\n")
+            got = [c.reply() for c in conns]
+            check(f"E {n} connections all answered", got.count(b"PONG\n"), n)
+            check(f"E INFO clients with {n} open", info_clients(port, args.timeout), n + 1)
+        except (OSError, EOFError) as e:
+            fail(f"E {n} connections: {e!r}")
         for c in conns:
-            c.send(b"PING\n")
-        got = [c.reply() for c in conns]
-        check(f"E {n} connections all answered", got.count(b"PONG\n"), n, known)
-        check(f"E INFO clients with {n} open", info_clients(port, args.timeout), n + 1, known)
-    except (OSError, EOFError) as e:
-        check(f"E {n} connections", repr(e), "ok", known)
-    for c in conns:
-        c.close()
-    deadline = time.time() + 10
-    try:
-        while time.time() < deadline and info_clients(port, to) != 1:
-            time.sleep(0.1)
-        check("E INFO clients back to 1 after closing", info_clients(port, to), 1, known)
-    except (OSError, EOFError) as e:
-        check("E INFO clients back to 1 after closing", repr(e), "ok", known)
-        if known:
-            raise RuntimeError("server stopped answering after the connection limit (known issue); stopping")
+            c.close()
+    else:
+        # Past the limit (opt-in, MANY>=1000): the first 1022 connections are
+        # served, every later one gets exactly ERR max clients reached and is
+        # closed. Half of the refused ones send a PING first (unread data, so
+        # the close may be a reset), half send nothing.
+        served, refused = [], []
+        try:
+            for i in range(n):
+                c = Raw(port, args.timeout)
+                if i < limit:
+                    served.append(c)
+                else:
+                    refused.append((i - limit, c))
+            for c in served:
+                c.send(b"PING\n")
+            got = [c.reply() for c in served]
+            check(f"E {n} connections: first {limit} answered PONG", got.count(b"PONG\n"), limit)
+            # A new connection would be refused now, so ask on an existing one.
+            served[1].send(b"INFO\n")
+            m = re.search(rb"=clients\t(\d+)", read_until_info(served[1]))
+            check(f"E INFO clients at the limit", int(m.group(1)) if m else -1, limit)
+            results = []
+            for k, c in refused:
+                if k % 2 == 0:
+                    try:
+                        c.send(b"PING\n")
+                    except OSError:
+                        pass
+                results.append(read_rest(c, 20.0))
+                c.close()
+            bad = [(k, r) for (k, _), r in zip(refused, results) if r != (b"ERR max clients reached\n", True)]
+            check(f"E {len(refused)} connections past {limit} refused with ERR max clients reached and closed",
+                  bad[:3], [])
+            # Existing clients still work.
+            served[0].send(b"PING\n"); served[-1].send(b"SET\te:full\t1\n")
+            check("E existing clients still served while full", (served[0].reply(), served[-1].reply()),
+                  (b"PONG\n", b"OK\n"))
+        except (OSError, EOFError) as e:
+            fail(f"E {n} connections: {e!r}")
+        for c in served:
+            c.close()
+        for _, c in refused:
+            c.close()
+    # Closing frees the slots: INFO clients back to 1 (fds can take a few
+    # seconds, ~9 s in the interpreter), and a new client is served.
+    t0 = time.time()
+    deadline = t0 + 60
+    last = None
+    while time.time() < deadline:
+        try:
+            last = info_clients(port, 30.0)
+        except (OSError, EOFError) as e:
+            last = repr(e)
+        if last == 1:
+            break
+        time.sleep(0.2)
+    check(f"E INFO clients back to 1 after closing (after {time.time() - t0:.1f}s)", last, 1)
+    check("E new client served after freeing slots", ping(port, args.timeout), b"PONG\n")
+    time.sleep(0.2)
 
 
 def part_f(args, port):
