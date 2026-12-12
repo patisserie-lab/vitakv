@@ -94,6 +94,11 @@ fn parse_args() -> Opts {
     dead: bool,
 }
 
+// net::poll_many takes at most 1024 sockets: the listener, the replication
+// link (when following) and the clients. A connection beyond this limit gets
+// `ERR max clients reached` and is closed (#79).
+fn max_clients() -> usize { 1022 }
+
 fn empty_bytes() -> bytes::Bytes { bytes::Bytes::from_utf8("") }
 
 fn queue(c: Client, text: str) -> Client {
@@ -370,6 +375,13 @@ fn main() {
                             Result::Ok(a) => a => {
                                 net::TcpAttempt::WouldBlock => { more = false; },
                                 net::TcpAttempt::Ready(s) => {
+                                  ? n >= max_clients() {
+                                    // Full (#79): refuse instead of overflowing poll_many.
+                                    $t = Client { s = s, input = empty_bytes(), output = empty_bytes(),
+                                                  conn = proto::Conn::blank(), close_after_write = true, dead = false };
+                                    t = flush(queue(t, "ERR max clients reached\n"));
+                                    t.s.close();
+                                  }! {
                                     $nc: Client[] = [Client { s = net::TcpStream { handle = 0 }, input = empty_bytes(), output = empty_bytes(),
                                                               conn = proto::Conn::blank(), close_after_write = false, dead = true }; n + 1];
                                     * i: 0usize..n { nc[i] = clients[i]; }
@@ -377,6 +389,7 @@ fn main() {
                                                      conn = proto::Conn::new(sh), close_after_write = false, dead = false };
                                     clients = nc;
                                     n = n + 1;
+                                  }
                                 },
                             },
                             Result::Err(_) => { more = false; },

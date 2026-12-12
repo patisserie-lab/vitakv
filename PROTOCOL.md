@@ -342,6 +342,7 @@ follower makes the leader buffer its stream in memory.
 | `ERR request is not UTF-8` | The request line is not valid UTF-8. The line is skipped and the connection stays open. |
 | `ERR line too long` | The request line is over 1 MiB. The server replies and then closes the connection. |
 | `ERR request may not contain CR` | The request line contains a CR other than the one right before the LF (keys and values may not contain CR). The command is not run and the connection stays open. |
+| `ERR max clients reached` | Sent instead of serving a new connection when 1022 clients are already connected (the limit of `net::poll_many`, #79). The server then closes that connection; existing clients are not affected. |
 | `ERR cannot write log` | The write-ahead log could not be written. The write did not happen. |
 
 ## Example session
