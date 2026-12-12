@@ -15,11 +15,6 @@ on:
       - 'tests/fuzz/**'
       - '.github/workflows/nightly-fuzz.yml'
   workflow_dispatch:
-    inputs:
-      force_fail:
-        description: TEST ONLY (#101) - fail the proto native row after writing REPRO.txt, at smoke sizes
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -105,8 +100,6 @@ jobs:
           ITERS: ${{ matrix.iters }}
           PR_ITERS: ${{ matrix.pr_iters }}
           FUZZER: ${{ matrix.fuzzer }}
-          FORCE_FAIL: ${{ inputs.force_fail || false }}
-          ROW_ID: ${{ matrix.id }}
         run: |
           chmod +x vitac-bin/vitac
           export VITAC="$PWD/vitac-bin/vitac"
@@ -114,13 +107,9 @@ jobs:
           export SEED=$(( (RANDOM << 15) | RANDOM )) ARTIFACTS="$RUNNER_TEMP/fuzz-artifacts"
           N="$ITERS"
           [ "$GITHUB_EVENT_NAME" = pull_request ] && N="$PR_ITERS"
-          # TEST ONLY (#101): force_fail dispatch runs at smoke sizes.
-          [ "$FORCE_FAIL" = true ] && N="$PR_ITERS"
           echo "seed=$SEED iterations=$N vitakv=$GITHUB_SHA vita=$(cat VITA_REF) fuzzer=$FUZZER mode=$MODE opt=$OPT" | tee "$TMPDIR/REPRO.txt"
           echo "rerun: SEED=$SEED MODE=$MODE OPT=$OPT ITERATIONS=$N VITAC=/path/to/vitac tests/fuzz/run_${FUZZER}_fuzz.sh" | tee -a "$TMPDIR/REPRO.txt"
           ITERATIONS="$N" bash "tests/fuzz/run_${FUZZER}_fuzz.sh"
-          # TEST ONLY (#101)
-          if [ "$FORCE_FAIL" = true ] && [ "$ROW_ID" = proto-native ]; then echo "force_fail: failing $ROW_ID on purpose"; exit 1; fi
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -168,10 +157,10 @@ jobs:
           set -u
           gh label create nightly-fuzz --color B60205 --description "Nightly fuzz run failed" || true
           failed=$(gh run view "${{ github.run_id }}" --json jobs --jq '[.jobs[] | select(.conclusion == "failure") | .name] | join(", ")')
-          arts=$(gh api "repos/$GH_REPO/actions/runs/${{ github.run_id }}/artifacts" --paginate --jq '.artifacts[] | select(.name | startswith("repro-") or startswith("fuzz-nightly-failure-")) | "- \(.name): \(.archive_download_url | sub("/zip$"; ""))"' || true)
+          arts=$(gh api "repos/$GH_REPO/actions/runs/${{ github.run_id }}/artifacts" --paginate --jq '.artifacts[] | select(.name | startswith("repro-") or startswith("fuzz-nightly-failure-")) | "- [\(.name)](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts/\(.id))"' || true)
           body=$(mktemp)
           {
-            echo "Nightly fuzz failed on \\\`${{ github.ref_name }}\\\` (\\\`${GITHUB_SHA:0:7}\\\`, event: ${{ github.event_name }})."
+            echo "Nightly fuzz failed on \`${{ github.ref_name }}\` (\`${GITHUB_SHA:0:7}\`, event: ${{ github.event_name }})."
             echo
             echo "- Run: $RUN_URL"
             echo "- Failed jobs: ${failed:-unknown}"
@@ -181,7 +170,7 @@ jobs:
             for d in repro/repro-*; do
               [ -f "$d/REPRO.txt" ] || continue
               echo
-              echo "### \\\`$(basename "$d")/REPRO.txt\\\`"
+              echo "### \`$(basename "$d")/REPRO.txt\`"
               echo '```'
               cat "$d/REPRO.txt"
               echo '```'
