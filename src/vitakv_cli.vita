@@ -1,6 +1,8 @@
 // vitakv-cli: talk to vitakv-server over TCP (PROTOCOL.md).
 //
-//   vitakv-cli [--host H] [--port P] [--raw] [COMMAND [ARG...]]
+//   vitakv-cli [--host H] [--port P] [--raw] [--retry N] [COMMAND [ARG...]]
+//   vitakv-cli ... --txn [--retry N] [COMMAND [ARG...]]
+//   vitakv-cli ... --scan [MATCH p] [PREFIX p] [START k] [END k] [COUNT n]
 //
 // With a COMMAND, sends that one command (words joined by TABs) and prints
 // the reply. Without one, reads commands from stdin, one per line. A stdin
@@ -10,26 +12,41 @@
 // Output is in the stdin CLI's style (`=v` -> `v`, `NIL` -> `(nil)`, list
 // items one per line). --raw prints the reply lines exactly as received.
 //
-// Exit status: 0 ok, 1 the (single) command got ERR, 2 usage, 3 connection
-// problem.
+// --scan runs a whole SCAN: it starts at cursor 0, follows the returned
+// cursors until 0 and prints every key once, one per line.
+//
+// --retry N: a transaction block (from an outermost BEGIN to its COMMIT or
+// ROLLBACK) is sent as a unit; if COMMIT gets `ERR conflict` the whole block
+// is sent again, up to N more times. Only the replies of the last attempt
+// are printed. --txn wraps the command (or all of stdin) in BEGIN/COMMIT and
+// retries 5 times unless --retry says otherwise; the BEGIN/COMMIT replies
+// are printed only when COMMIT fails. BEGIN, COMMIT and ROLLBACK are not
+// allowed inside --txn (exit 2).
+//
+// Exit status: 0 ok; 1 the single command got ERR, any command in a --txn
+// got ERR (argument or stdin alike), a --txn COMMIT failed, a block still
+// conflicted after its retries, or the server refused the connection with
+// `ERR max clients reached` (the CLI stops there instead of sending more);
+// 2 usage; 3 connection problem.
 
 #stdlib::bytes;
 #stdlib::io;
 #stdlib::net;
 #stdlib::process;
 #stdlib::string;
+#stdlib::time;
 #wire;
 
-@struct Opts { host: str, port: i64, raw: bool, words: str, has_cmd: bool }
+@struct Opts { host: str, port: i64, raw: bool, words: str, has_cmd: bool, txn: bool, scan: bool, retries: i64 }
 
 @struct Conn { s: net::TcpStream, pending: bytes::Bytes }
 
 @struct Got { conn: Conn, line: str }
 
 fn usage(msg: str) -> Opts {
-    process::error(str::format("vitakv-cli: {}\nusage: vitakv-cli [--host H] [--port P] [--raw] [COMMAND [ARG...]]", msg));
+    process::error(str::format("vitakv-cli: {}\nusage: vitakv-cli [--host H] [--port P] [--raw] [--retry N] [--txn | --scan] [COMMAND [ARG...]]", msg));
     process::exit(2);
-    Opts { host = "", port = 0, raw = false, words = "", has_cmd = false }
+    Opts { host = "", port = 0, raw = false, words = "", has_cmd = false, txn = false, scan = false, retries = 0 }
 }
 
 fn die(msg: str) {
@@ -38,7 +55,7 @@ fn die(msg: str) {
 }
 
 fn parse_args() -> Opts {
-    $o = Opts { host = "127.0.0.1", port = 7379, raw = false, words = "", has_cmd = false };
+    $o = Opts { host = "127.0.0.1", port = 7379, raw = false, words = "", has_cmd = false, txn = false, scan = false, retries = -1 };
     $i: i32 = 1;
     $n = process::argc();
     $opts_done = false;
@@ -51,6 +68,19 @@ fn parse_args() -> Opts {
         }! {
             ? a == "--" { opts_done = true; }
             ? a == "--raw" { o.raw = true; }
+            ? a == "--txn" { o.txn = true; }
+            ? a == "--scan" { o.scan = true; }
+            ? a == "--retry" {
+                ? i + 1 >= n { return usage("--retry needs a number"); }
+                i64::parse(process::arg(i + 1)) => {
+                    Result::Ok(r) => {
+                        ? r < 0 || r > 1000 { return usage("--retry must be 0..1000"); }
+                        o.retries = r;
+                    },
+                    Result::Err(_) => { return usage("--retry must be a number"); },
+                };
+                i += 1;
+            }
             ? a == "--host" {
                 ? i + 1 >= n { return usage("--host needs a name"); }
                 o.host = process::arg(i + 1);
@@ -67,12 +97,14 @@ fn parse_args() -> Opts {
                 };
                 i += 1;
             }
-            ? a != "--" && a != "--raw" && a != "--host" && a != "--port" {
+            ? a != "--" && a != "--raw" && a != "--host" && a != "--port" && a != "--txn" && a != "--scan" && a != "--retry" {
                 return usage(str::format("unknown option {}", a));
             }
         }
         i += 1;
     }
+    ? o.txn && o.scan { return usage("--txn and --scan cannot be combined"); }
+    ? o.retries < 0 { o.retries = o.txn ? { 5 }! { 0 }; }
     o
 }
 
@@ -118,27 +150,201 @@ fn read_line(c: Conn) -> Got {
     Got { conn = c, line = "" }
 }
 
-// Read one full reply (header plus list items) and print it.
-// Returns the connection and whether the reply was an error.
-@struct Replied { conn: Conn, err: bool }
+// One full reply (header plus list items), formatted for printing.
+// `out` is one or more lines separated by "\n" (no trailing newline).
+@struct Replied { conn: Conn, head: str, items: str[], out: str }
+
+// A growable list. An unannotated `$` array variable keeps its first length
+// (assigning a longer or shorter array panics with "array length mismatch",
+// VN-031), but a struct holding
+// the array can be replaced freely, so growing copies into a new List.
+@struct List { a: str[] }
+
+fn pushed(l: List, x: str) -> List {
+    $b = [""; l.a.len() + 1];
+    * i: 0..l.a.len() { b[i] = l.a[i]; }
+    b[l.a.len()] = x;
+    List { a = b }
+}
+
+fn empty_list() -> List { List { a = [""; 0] } }
+
 
 fn reply(c: Conn, raw: bool) -> Replied {
     $g = read_line(c);
     c = g.conn;
     $n = wire::follows(g.line);
     ? n < 0 { die(str::format("bad reply: {}", g.line)); }
-    raw ? { io::writeln(g.line); }! {
-        ? g.line == "*0" { io::writeln("(empty)"); }
-        ? !g.line.starts("*") { io::writeln(wire::show(g.line, false)); }
+    $out = "";
+    raw ? { out = g.line; }! {
+        ? g.line == "*0" { out = "(empty)"; }
+        ? !g.line.starts("*") { out = wire::show(g.line, false); }
     };
+    // Every reply prints at least one line, and an empty value is a real
+    // (blank) line, so track whether `out` has a line yet instead of
+    // testing its length.
+    $has = raw || g.line == "*0" || !g.line.starts("*");
+    $items = empty_list();
     $k: i64 = 0;
     * k < n {
         $item = read_line(c);
         c = item.conn;
-        io::writeln(raw ? { item.line }! { wire::show(item.line, true) });
+        items = pushed(items, item.line);
+        $shown = raw ? { item.line }! { wire::show(item.line, true) };
+        out = has ? { str::format("{}\n{}", out, shown) }! { shown };
+        has = true;
         k += 1;
     }
-    Replied { conn = c, err = wire::is_error(g.line) }
+    Replied { conn = c, head = g.line, items = items.a, out = out }
+}
+
+// `out` is always at least one line; "" is one blank line (an empty value).
+fn show_out(out: str) { io::writeln(out); }
+
+fn verb(req: str) -> str { req.before("\t").upper() }
+
+// The server sends this instead of serving a new connection and then closes
+// it (#79), so nothing more can be sent after it.
+fn refused(head: str) -> bool { head == "ERR max clients reached" }
+
+// ---- whole SCAN ------------------------------------------------------
+
+fn scan_all(c: Conn, opts: str, raw: bool) -> bool {
+    $cursor = "0";
+    * true {
+        $req = opts.byte_len() == 0 ? { str::format("SCAN\t{}", cursor) }! { str::format("SCAN\t{}\t{}", cursor, opts) };
+        send_line(c, req);
+        $r = reply(c, true);
+        c = r.conn;
+        ? wire::is_error(r.head) { io::writeln(r.head); return false; }
+        ? r.items.len() == 0 || !r.items[0].starts("=") { die(str::format("bad SCAN reply: {}", r.head)); }
+        cursor = r.items[0].slice(1, r.items[0].byte_len());
+        * i: 1..r.items.len() {
+            io::writeln(raw ? { r.items[i] }! { wire::show(r.items[i], true) });
+        }
+        ? cursor == "0" { return true; }
+    }
+    true
+}
+
+// ---- transaction blocks ---------------------------------------------
+
+// Send every line of a block; `out` holds the replies in order.
+@struct Ran { conn: Conn, outs: str[], last: str, conflict: bool, err: bool }
+
+fn run_block(c: Conn, lines: str[], raw: bool) -> Ran {
+    $outs = empty_list();
+    $last = "";
+    $err = false;
+    * i: 0..lines.len() {
+        send_line(c, lines[i]);
+        $r = reply(c, raw);
+        c = r.conn;
+        outs = pushed(outs, r.out);
+        last = r.head;
+        ? wire::is_error(r.head) { err = true; }
+        ? refused(r.head) { return Ran { conn = c, outs = outs.a, last = last, conflict = false, err = true }; }
+    }
+    Ran { conn = c, outs = outs.a, last = last, conflict = last == "ERR conflict", err = err }
+}
+
+// Run a block, retrying the whole block on `ERR conflict` from its final
+// COMMIT. Returns the last attempt.
+fn run_retrying(c: Conn, lines: str[], o: Opts) -> Ran {
+    $r = run_block(c, lines, o.raw);
+    $tries: i64 = 0;
+    * r.conflict && verb(lines[lines.len() - 1]) == "COMMIT" && tries < o.retries {
+        tries += 1;
+        process::error(str::format("vitakv-cli: conflict, retrying transaction ({}/{})", tries, o.retries));
+        time::sleep_ns(tries * 5000000);
+        r = run_block(r.conn, lines, o.raw);
+    }
+    r
+}
+
+@struct Session { conn: Conn, ok: bool, quit: bool }
+
+// Plain stdin mode. With --retry, an outermost BEGIN starts collecting
+// lines until the matching COMMIT/ROLLBACK, then the block runs as a unit.
+fn stdin_session(c: Conn, o: Opts) -> Session {
+    $ok = true;
+    $block = empty_list();
+    $depth: i64 = 0;
+    * true {
+        $got = io::readln() => {
+            Result::Ok(line) => line,
+            Result::Err(_) => {
+                ? block.a.len() > 0 {
+                    $r = run_retrying(c, block.a, o);
+                    c = r.conn;
+                    * i: 0..r.outs.len() { show_out(r.outs[i]); }
+                }
+                return Session { conn = c, ok = ok, quit = false };
+            },
+        };
+        $req = wire::request(got);
+        ? req.byte_len() > 0 {
+            $v = verb(req);
+            o.retries > 0 && (depth > 0 || v == "BEGIN") ? {
+                block = pushed(block, req);
+                ? v == "BEGIN" { depth += 1; }
+                ? (v == "COMMIT" || v == "ROLLBACK") && depth > 0 { depth -= 1; }
+                ? depth == 0 {
+                    $r = run_retrying(c, block.a, o);
+                    c = r.conn;
+                    * i: 0..r.outs.len() { show_out(r.outs[i]); }
+                    ? r.conflict || refused(r.last) { ok = false; }
+                    ? refused(r.last) { return Session { conn = c, ok = false, quit = true }; }
+                    block = empty_list();
+                }
+            }! {
+                send_line(c, req);
+                $r = reply(c, o.raw);
+                c = r.conn;
+                show_out(r.out);
+                ? refused(r.head) { return Session { conn = c, ok = false, quit = true }; }
+                ? v == "QUIT" { return Session { conn = c, ok = ok, quit = true }; }
+            };
+        }
+    }
+    Session { conn = c, ok = ok, quit = false }
+}
+
+// --txn: BEGIN, the commands, COMMIT, retried on conflict.
+fn txn_session(c: Conn, o: Opts) -> bool {
+    $lines = pushed(empty_list(), "BEGIN");
+    o.has_cmd ? {
+        $v = verb(o.words);
+        ? v == "BEGIN" || v == "COMMIT" || v == "ROLLBACK" {
+            usage(str::format("--txn adds BEGIN and COMMIT itself; {} is not allowed in its input", v));
+        }
+        lines = pushed(lines, o.words);
+    }! {
+        $more = true;
+        * more {
+            io::readln() => {
+                Result::Ok(line) => {
+                    $req = wire::request(line);
+                    ? req.byte_len() > 0 {
+                        $v = verb(req);
+                        ? v == "BEGIN" || v == "COMMIT" || v == "ROLLBACK" {
+                            usage(str::format("--txn adds BEGIN and COMMIT itself; {} is not allowed in its input", v));
+                        }
+                        lines = pushed(lines, req);
+                    }
+                },
+                Result::Err(_) => { more = false; },
+            };
+        }
+    };
+    lines = pushed(lines, "COMMIT");
+    $r = run_retrying(c, lines.a, o);
+    $n = r.outs.len();
+    $committed = r.last == "OK";
+    * i: 0..n {
+        ? committed && (i == 0 || i == n - 1) { }! { show_out(r.outs[i]); }
+    }
+    committed && !r.err
 }
 
 fn main() {
@@ -148,25 +354,21 @@ fn main() {
         Result::Err(e) => { die(str::format("cannot connect to {}:{}: {}", o.host, o.port, e)); return; },
     };
     $c = Conn { s = s, pending = bytes::Bytes::from_utf8("") };
+    ? o.scan {
+        ? !scan_all(c, o.words, o.raw) { process::exit(1); }
+        return;
+    }
+    ? o.txn {
+        ? !txn_session(c, o) { process::exit(1); }
+        return;
+    }
     o.has_cmd ? {
         send_line(c, o.words);
         $r = reply(c, o.raw);
-        ? r.err { process::exit(1); }
+        show_out(r.out);
+        ? wire::is_error(r.head) { process::exit(1); }
     }! {
-        $running = true;
-        * running {
-            io::readln() => {
-                Result::Ok(line) => {
-                    $req = wire::request(line);
-                    ? req.byte_len() > 0 {
-                        send_line(c, req);
-                        $r = reply(c, o.raw);
-                        c = r.conn;
-                        ? req.before("\t").upper() == "QUIT" { running = false; }
-                    }
-                },
-                Result::Err(_) => { running = false; },
-            };
-        }
+        $st = stdin_session(c, o);
+        ? !st.ok { process::exit(1); }
     };
 }
