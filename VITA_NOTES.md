@@ -10,6 +10,7 @@ here; each entry is a self-contained report so it can be fixed later.
   says it fixes #17, #18, #20, #21, #22 and #23. `d8ec2a6` before it ("Reduce
   interpreter allocation...") references #19, which is still open. The closing
   issues have no comments. Spot-checks of the older #1–#16 fixes still hold on 41a15b3. Status is in the index and on each entry.
+- Re-checked on 2026-12-12 (Asia/Bangkok) against `26dacf2dccf0dc1798f81f93997b68d3d92c9357` (pinned in [`VITA_REF`](VITA_REF)), `vitac 0.0.2`, x86-64 Linux. That commit ("Extend file services and fix Vita CLI and runtime issues") closed #24–#30. The full vitakv suite passes on it unchanged: cases 24/24 (also `WALIO=1`), unit tests, server e2e (native default/-O2, interpreter, walio), kill -9 harness (100 rounds native, also walio), client tests and `dirsync.sh`.
 - Mode: `vitac run` = interpreter; `native` = `vitac [-O0|-O2] file -o bin`.
 - Exit status 70 = vita runtime failure, 2 = compile error.
 - Categories: crash | wrong result | confusing error | slow.
@@ -59,12 +60,12 @@ here; each entry is a self-contained report so it can be fixed later.
 | VN-021 | missing feature | low | build | No numeric conversion between integer types (`as` casts) | [#21](https://github.com/phosphorus-lab/vita/issues/21) | fixed in 41a15b3 (`T::from`, checked) |
 | VN-022 | missing feature | low | build | No range iteration (`0..n`) | [#22](https://github.com/phosphorus-lab/vita/issues/22) | fixed in 41a15b3 (`* i: a..b`) |
 | VN-023 | missing feature | low | build | Enum variants carry only one payload | [#23](https://github.com/phosphorus-lab/vita/issues/23) | fixed in 41a15b3 |
-| VN-024 | missing feature | high | both | No file append, open handle, readdir or fsync, so a WAL cannot be durable against power loss | [#24](https://github.com/phosphorus-lab/vita/issues/24) (fsync), [#25](https://github.com/phosphorus-lab/vita/issues/25) (append, handles, listing) | open on 41a15b3 |
-| VN-025 | missing feature | medium | both | `file::read` terminates on non-UTF-8 content; no byte-level or fallible read | [#26](https://github.com/phosphorus-lab/vita/issues/26) | open on 41a15b3 |
-| VN-026 | surprising behavior | low | native | Native build links every `c::text` symbol, even unreachable ones; interpreter needs no `--c-lib` | [#27](https://github.com/phosphorus-lab/vita/issues/27) | open on 41a15b3 |
-| VN-027 | confusing error | low | CLI | `vitac run/check` options before the source path are misread; the error names the option's value | [#28](https://github.com/phosphorus-lab/vita/issues/28) | open on 41a15b3 |
-| VN-028 | slow | low | both | `bytes::Bytes::find` is a byte-by-byte vita loop: 1 MiB scan ~1.4 s interpreted, ~40 ms native (`str` search is instant) | [#29](https://github.com/phosphorus-lab/vita/issues/29) | open on 41a15b3 |
-| VN-029 | missing feature | low | both | No checked/overflowing integer arithmetic API: overflow always terminates (exit 70), so callers must pre-check bounds | [#30](https://github.com/phosphorus-lab/vita/issues/30) | open on 41a15b3 |
+| VN-024 | missing feature | high | both | No file append, open handle, readdir or fsync, so a WAL cannot be durable against power loss | [#24](https://github.com/phosphorus-lab/vita/issues/24) (fsync), [#25](https://github.com/phosphorus-lab/vita/issues/25) (append, handles, listing) | fixed in 26dacf2 (`file::sync`, `sync_dir`, `try_append`/`append`, handles, `list_dir`) |
+| VN-025 | missing feature | medium | both | `file::read` terminates on non-UTF-8 content; no byte-level or fallible read | [#26](https://github.com/phosphorus-lab/vita/issues/26) | fixed in 26dacf2 (`try_read`, `read_bytes`); `file::read` itself still exits 1 |
+| VN-026 | surprising behavior | low | native | Native build links every `c::text` symbol, even unreachable ones; interpreter needs no `--c-lib` | [#27](https://github.com/phosphorus-lab/vita/issues/27) | fixed in 26dacf2 |
+| VN-027 | confusing error | low | CLI | `vitac run/check` options before the source path are misread; the error names the option's value | [#28](https://github.com/phosphorus-lab/vita/issues/28) | partly fixed in 26dacf2: `run` accepts options first; `check` still rejects them |
+| VN-028 | slow | low | both | `bytes::Bytes::find` is a byte-by-byte vita loop: 1 MiB scan ~1.4 s interpreted, ~40 ms native (`str` search is instant) | [#29](https://github.com/phosphorus-lab/vita/issues/29) | fixed in 26dacf2 |
+| VN-029 | missing feature | low | both | No checked/overflowing integer arithmetic API: overflow always terminates (exit 70), so callers must pre-check bounds | [#30](https://github.com/phosphorus-lab/vita/issues/30) | fixed in 26dacf2 (`T::checked_add` etc.) |
 
 ## Entries
 
@@ -506,8 +507,10 @@ here; each entry is a self-contained report so it can be fixed later.
 - Expected: an append-mode handle, `fsync` on a file (and its directory), and a way to list a directory. A write-ahead log needs all three.
 - Actual: none exist. `#stdlib::net`, `sync` and `thread` are fine, so this is only file I/O.
 - Status: still missing on 41a15b3.
+- Status (2026-12-12): fixed in 26dacf2. `#stdlib::file` now has `sync(path)` and `sync_dir(path)` (`Result<bool, str>`), `try_append`/`append` (O_APPEND, creates the file), `open(path, mode)` with `Handle` (`read`, `read_to_end`, `write`, `seek`, `sync`, `close`) and `list_dir(path) -> Result<str[], str>`. Checked in the interpreter and native: append twice gives `xy`, `sync` and `sync_dir` return Ok. `try_write` still writes through a temp file and rename without syncing, so durability needs an explicit `sync` + `sync_dir` (vitakv #16).
 - Workaround (vitakv M1, src/wal.vita): the log is segmented, one file per record (`DIR/wal-<20-digit seq>`), each written with `file::try_write`. Recovery probes names in sequence order instead of listing the directory. Because rename is atomic, a record is never half-visible after `kill -9`, and an OK'd write survives a process crash (the page cache survives). **It does not survive power loss or a kernel crash**: nothing is synced, so the ROADMAP rule "sync the WAL before replying OK" cannot be met until Vita has `fsync`. Other costs: one file plus one temporary directory create/rename per write, so writes are slow and the data dir fills with files until `COMPACT`. A process killed mid-write can leave a `.vita-XXXXXX` staging directory in the data dir.
 - Opt-in workaround (Éclair, PR #41, not merged yet): `native/walio.c` is a C callback that writes a temp file, fsyncs it, renames it and fsyncs the directory. It is selected at build time and with `--wal-backend=walio`. See VN-026 for why it is build-time. Review found that a failure of the directory fsync after the rename is reported as an error although the record is already on disk.
+- Status (2026-12-12): fixed in 26dacf2. A native build of a program with `c::text("never_defined_symbol", ...)` behind a false flag links and runs (`ok`); the walio jobs pass too.
 
 ### VN-025: `file::read` terminates on non-UTF-8 content
 - Category: missing feature
@@ -529,6 +532,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Expected: a fallible read (`try_read -> Result<str, str>`) or a byte read (`read_bytes -> bytes::Buffer`), so a program can reject a damaged file itself.
 - Actual: `vita: file is not valid UTF-8 'bad': Invalid or incomplete multibyte or wide character`, exit 1, in the interpreter and native `-O0`/`-O2`. `after` is never printed.
 - Status: still reproduces on 41a15b3.
+- Status (2026-12-12): fixed in 26dacf2. `file::try_read` and `file::read_bytes` return `Result`. On a file `ok\xff`, `read_bytes` returns a 3-byte buffer and `try_read` returns `Err("file data or directory name is not valid UTF-8")`. Plain `file::read` still prints `file is not valid UTF-8` and exits 1.
 - Workaround (vitakv M1): WAL records and the snapshot store their payload hex-encoded, so the files are plain ASCII and a truncated record still reads as UTF-8. A disk error that writes a byte >= 0x80 into a log file still stops vitakv at startup with the message above instead of dropping the damaged record.
 
 ### VN-026: Native build links every `c::text` symbol, even unreachable ones
@@ -562,6 +566,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Expected: options accepted before or after the source path, like the native build form (`vitac [options] <file.vita>`) and most compilers. If the order is fixed on purpose, an error such as `expected the source path after 'run', got option --c-lib`.
 - Actual: `execute_hosted_cli` (src/driver.rs) always takes `arguments[1]`, the word right after the command, as the source path, so `--c-lib` becomes the "file" and its value is reported as an unknown option. The message points at the library path, which looks fine, so the real cause (order) is hard to guess. Exit 2.
 - Status: reproduces on 41a15b3.
+- Status (2026-12-12): partly fixed in 26dacf2. `vitac run --fuel 100 e.vita` now runs (exit 0). `vitac check --fuel 100 e.vita` and `vitac check e.vita --fuel 100` both fail with `vita: unsupported option \`--fuel\``, exit 2, so `check` accepts no options in either position. vitakv does not use `check`, so this does not block us.
 - Workaround: always write the source path right after `run`: `vitac run file.vita [--fuel N] [--c-lib LIB] -- args`. `run_tests.sh` and `tests/crash/run_crash.sh` already do.
 
 
@@ -593,6 +598,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Expected: about as fast as `str` search, which uses the runtime's `find_text`.
 - Actual: `vitac run`: `find 1402 ms`; native `-O2`: `find 41 ms`; `contains 0 ms` in both. `planets/bytes/src/search.vita` calls `compare` (one `octets::read` per byte) at every position.
 - Workaround (vitakv, #59): the server only searches a newly received chunk for a newline, not the whole buffered line, so a 1 MiB request costs one scan instead of one per chunk (19 s → 3.7 s under `vitac run`).
+- Status (2026-12-12): fixed in 26dacf2. The same 1 MiB repro takes `find 0 ms` under `vitac run` and `find 1 ms` native `-O2`.
 
 ### VN-029: No checked or overflowing integer arithmetic API
 - Category: missing feature
@@ -605,6 +611,8 @@ here; each entry is a self-contained report so it can be fixed later.
 - Expected: a way to detect overflow without terminating, for code that must turn it into an error reply (Redis-style `INCR` overflow).
 - Actual: arithmetic is always checked-and-fatal (as LANGUAGE.md documents), so a server that adds untrusted numbers dies on overflow unless it pre-checks.
 - Workaround (vitakv): `ops::add_checked` compares against `max_i64() - b` / `min_i64() - b` before adding; `EXPIRE` checks `d > (max - now) / 1000` before multiplying.
+- Status (2026-12-12): fixed in 26dacf2. `i64::checked_add/sub/mul/div/rem(a, b)` and `i64::checked_neg(a)` return `Result<i64, str>`: `checked_add(MAX, 1)` and `checked_div(MIN, -1)` give `Err("integer overflow")`, `checked_mul(5, 3)` gives `Ok(15)`. The result cannot be passed straight into `str::format` (`expected a scalar value`); match on it first.
+
 ## Missing features that are not bugs (seen while building vitakv)
 
 - No `str` concatenation operator: `"a" + "b"` -> `Add is not defined for str`. Use `str::format("{}{}", a, b)`.
