@@ -16,6 +16,9 @@ non-empty request line, and must keep serving the other clients. Parts:
   C. random garbage: lines of random bytes (tabs, CR, NUL, invalid UTF-8,
      verbs) with a PING sentinel; replies must be well-formed and one per
      line. Then kill -9 and restart: the WAL with that data must replay.
+  Known issues are non-strict (XFAIL/XPASS don't fail the run): a CR in a key
+  or value is accepted today, and the CR of a CRLF ending counts towards the
+  1 MiB limit.
   D. disconnects: mid-line (the partial command must not run), mid-
      transaction (rolled back, no conflict left behind), with thousands of
      unread replies queued.
@@ -61,7 +64,9 @@ def fail(msg):
 
 
 def check(name, got, want, known=None):
-    """known: text of a known issue; then a mismatch is XFAIL, a match XPASS."""
+    """known: text of a known issue with its expected behaviour. Known issues
+    are non-strict: a mismatch is XFAIL and a match is XPASS; neither fails
+    the run, so a server fix can land without changing the test."""
     if got == want:
         if known:
             RESULTS["xpass"].append(name); print(f"XPASS {name} (known issue fixed? {known})", flush=True)
@@ -251,9 +256,9 @@ def part_b(args, port):
         ("invalid UTF-8 verb", b"\xffGET\nPING\n", [b"ERR request is not UTF-8\n", b"PONG\n"], None),
         ("truncated UTF-8 key", b"GET\t\xd0\nPING\n", [b"ERR request is not UTF-8\n", b"PONG\n"], None),
         ("CR inside a key is rejected", T("SET", "b:k\rx", "v") + b"\n", [b"ERR usage: SET key value\n"],
-         "PROTOCOL.md: keys may not contain CR; the server accepts it (any ERR would do)"),
+         "known spec mismatch 1 (fix coming): a key containing CR must be rejected, expected a reply starting with ERR, any ERR"),
         ("CR inside a value is rejected", T("SET", "b:cr", "a\rb") + b"\n", [b"ERR usage: SET key value\n"],
-         "PROTOCOL.md: no value may contain CR; the server stores it and GET returns a bare CR"),
+         "known spec mismatch 1 (fix coming): a value containing CR must be rejected, expected a reply starting with ERR, any ERR"),
     ]
     for name, data, want, known in cases:
         got = exchange(port, args.timeout, data, len(want))
@@ -279,7 +284,7 @@ def part_b(args, port):
         check(f"B {name}", got, b"OK\n" if ok else b"ERR line too long\n")
     got = exchange(port, args.timeout, b"SET\tb:big\t" + b"x" * (MiB - 10) + b"\r\nPING\n", 2)
     check("B exactly 1 MiB + CRLF", got, [b"OK\n", b"PONG\n"],
-          "the CR of a CRLF ending is counted in the 1 MiB limit (PROTOCOL.md: limit excludes the line ending)")
+          "known spec mismatch 2 (fix coming): the 1 MiB limit excludes the line ending, so CRLF is not counted, expected OK + PONG")
     c = Raw(port, args.timeout)
     try:
         c.send(b"y" * (2 * MiB))
