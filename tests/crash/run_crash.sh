@@ -12,7 +12,7 @@
 #   TARGET=cli|server     cli (default): stdin vitakv, strings only (kill9.py);
 #                         server: vitakv-server over TCP with every M3 type
 #                         and long TTLs (kill9_server.py, #31; OPS=1500,
-#                         MAX_DELAY 0.05 native / 0.5 interpreter)
+#                         MAX_DELAY 0.05 native / 0.25 interpreter)
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 VITAC="${VITAC:-$(command -v vitac || echo vitac)}"
@@ -21,7 +21,7 @@ ITERATIONS="${ITERATIONS:-100}"; SEED="${SEED:-$RANDOM$RANDOM}"; TARGET="${TARGE
 # The interpreter needs ~0.1s to start, so it gets a longer window.
 if [ "$TARGET" = server ]; then
   OPS="${OPS:-1500}"
-  if [ "$MODE" = run ]; then MAX_DELAY="${MAX_DELAY:-0.5}"; else MAX_DELAY="${MAX_DELAY:-0.05}"; fi
+  if [ "$MODE" = run ]; then MAX_DELAY="${MAX_DELAY:-0.25}"; else MAX_DELAY="${MAX_DELAY:-0.05}"; fi
 else
   OPS="${OPS:-3000}"
   if [ "$MODE" = run ]; then MAX_DELAY="${MAX_DELAY:-0.4}"; else MAX_DELAY="${MAX_DELAY:-0.01}"; fi
