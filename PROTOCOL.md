@@ -339,6 +339,7 @@ follower makes the leader buffer its stream in memory.
 |---|---|
 | `ERR unknown command` | The verb is not one of the above. |
 | `ERR usage: ...` | Wrong number of arguments. The text shows the right form. |
+| `ERR request is not UTF-8` | The request line is not valid UTF-8. The line is skipped and the connection stays open. |
 | `ERR line too long` | The request line is over 1 MiB. The server replies and then closes the connection. |
 | `ERR cannot write log` | The write-ahead log could not be written. The write did not happen. |
 
