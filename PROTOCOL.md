@@ -278,7 +278,7 @@ after them, so clients should ignore fields they don't know.
 
 | Field | Example | Meaning |
 |---|---|---|
-| `version` | `2.0.0` | vitakv version |
+| `version` | `2.0.0-rc.2` | vitakv version, the same as `--version` prints and the release tag without its `v` |
 | `vita_ref` | `26dacf2` | Vita commit the server was built with |
 | `keys` | `42` | Same as `COUNT` |
 | `clients` | `3` | Open connections, including this one |

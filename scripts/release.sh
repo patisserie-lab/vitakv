@@ -66,11 +66,11 @@ for b in vitakv vitakv-server vitakv-cli vitakv-server-walio; do
   "./$b" --help >/dev/null 2>&1 && rc=0 || rc=$?
   chk "$b --help exits 0" "$rc" 0
 done
-# A real release tag must match src/version.vita (v2.0.0 or v2.0.0-rc.N).
-# PR builds use v0.0.0-prN and skip this.
+# A real release tag must be exactly "v" + src/version.vita (including any
+# -rc.N). PR builds use v0.0.0-prN and skip this.
 case "$TAG" in
   v0.0.0-*) ;;
-  *) tagv="${TAG#v}"; chk "tag $TAG matches version $want_ver" "${tagv%%-*}" "$want_ver" ;;
+  *) chk "tag $TAG matches version $want_ver" "${TAG#v}" "$want_ver" ;;
 esac
 head -1 LICENSE | grep -q "MIT License" && lic=yes || lic=no
 chk "LICENSE (MIT) in package" "$lic" yes
