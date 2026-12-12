@@ -67,6 +67,7 @@ here; each entry is a self-contained report so it can be fixed later.
 | VN-028 | slow | low | both | `bytes::Bytes::find` is a byte-by-byte vita loop: 1 MiB scan ~1.4 s interpreted, ~40 ms native (`str` search is instant) | [#29](https://github.com/phosphorus-lab/vita/issues/29) | fixed in 26dacf2 |
 | VN-029 | missing feature | low | both | No checked/overflowing integer arithmetic API: overflow always terminates (exit 70), so callers must pre-check bounds | [#30](https://github.com/phosphorus-lab/vita/issues/30) | fixed in 26dacf2 (`T::checked_add` etc.) |
 | VN-030 | missing feature | low | both | No ordering comparison for strings (`<`) and no sort in the stdlib; `scan.vita` compares bytes and sorts itself | not filed yet | open |
+| VN-032 | surprising behavior | medium | both | `net::poll_many` reports only the first ready socket (lowest index), so a loop that serves one socket per poll starves later sockets | [#31](https://github.com/phosphorus-lab/vita/issues/31) | worked around in vitakv |
 
 ## Entries
 
@@ -630,6 +631,19 @@ here; each entry is a self-contained report so it can be fixed later.
 - Expected: comparison operators (`<`, `>`, `<=`, `>=`) on `str`, and a way to sort an array.
 - Actual: `"a" < "b"` fails to compile with `this comparison is not defined for these operands`, exit 2. Checked on 26dacf2, interpreter.
 - Workaround (vitakv): `src/scan.vita` compares keys byte by byte (`key_cmp`, unsigned byte order, a prefix sorts first) and sorts with its own stable bottom-up merge sort.
+- Status (2026-12-12): open.
+
+### VN-032: `net::poll_many` reports only the first ready socket
+- Category: surprising behavior
+- Severity: medium
+- Vita commit: 26dacf2dccf0dc1798f81f93997b68d3d92c9357
+- Mode: both
+- Found by: Mille-Feuille (nightly benchmark, #74); root cause by Éclair
+- Issue: [phosphorus-lab/vita#31](https://github.com/phosphorus-lab/vita/issues/31) (filed 2026-12-12)
+- Repro: register several sockets that are all readable and call `net::poll_many(socks, ints, 1000)`; it returns `[index, events]` for the lowest ready index only. `runtime/bootstrap/network.vita` `poll_many` loops over the pollfd array after `poll()` and returns at the first entry with `events != 0`.
+- Expected: a way to learn every ready socket from one poll (like `poll(2)` itself), or at least documentation that only the first is reported.
+- Actual: a server that handles the reported socket and polls again always prefers low indices. In the #74 benchmark some of 64 clients got 0 ops for the whole run (others got 51,620) and max latency reached several seconds.
+- Workaround (vitakv, #25 follow-up): `server.vita` registers clients in round-robin order, starting after the client served last, so every ready client is reached within one pass. `tests/server/fairness_test.py` checks it: before, 8 pipelining clients got `[416, 497056, 0, 0, 496832, 0, 0, 0]` replies in 3 s; after, each got about 129,500.
 - Status (2026-12-12): open.
 
 ## Missing features that are not bugs (seen while building vitakv)
