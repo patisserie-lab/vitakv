@@ -403,7 +403,9 @@ fn do_sread(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
 }
 
 // EXPIRE k seconds | PEXPIRE k ms: the deadline is fixed now (absolute
-// Unix ms), also inside a transaction. A deadline not in the future deletes
+// Unix ms); inside a transaction "now" is the time of its BEGIN, the clock
+// the whole transaction reads with, so TTL right after EXPIRE reports the
+// full duration. A deadline not in the future deletes
 // the key.
 fn do_expire(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
     ? f.len() != 3 || f[1].byte_len() == 0 {
@@ -412,7 +414,7 @@ fn do_expire(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
     $n = ops::parse_int(f[2]);
     ? n.is_err() { return out(c, sh, err("not an integer")); }
     $unit = verb == "EXPIRE" ? { 1000i64 }! { 1i64 };
-    $now = now_ms();
+    $now = tnow(c);
     $d = n.unwrap();
     // Checked before multiplying and adding: overflow stops the program.
     ? d > 0i64 && d > (ops::max_i64() - now) / unit { return out(c, sh, err("invalid expire time")); }

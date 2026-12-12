@@ -179,9 +179,8 @@ missing by every command and removed (when a request touches the server,
 and by a sweep about once a second). `SET` drops a key's expiry; the other
 write commands (`INCR`, pushes and pops, `HSET`, `SADD`, ...) keep it.
 Inside a transaction, `EXPIRE` fixes the deadline when it runs, not at
-`COMMIT`.
-
-A transaction also reads expiry as of its outermost `BEGIN`. A key that was alive
+`COMMIT`. A transaction runs on the clock of its outermost `BEGIN`: its deadlines
+count from that time, and so does everything it reads. A key that was alive
 at `BEGIN` stays visible inside the transaction until it ends, even after
 its time has passed (other clients already see it as missing), and `TTL`/
 `PTTL` are measured from `BEGIN`. A key that was already expired at
