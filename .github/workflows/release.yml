@@ -145,4 +145,4 @@ jobs:
           PRE=()
           case "$TAG" in *-*) PRE=(--prerelease) ;; esac
           gh release create "$TAG" dist-release/*.tar.gz dist-release/SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes "${{PRE[@]}}"
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes ${PRE[@]+"${PRE[@]}"}
