@@ -9,7 +9,7 @@ ERR conflict), write skew (allowed under snapshot isolation; checked so
 the documented behaviour can't change silently), plus conflict rules and
 recovery after kill -9. Exit 0 when everything passes.
 """
-import argparse, sys, tempfile
+import argparse, sys, tempfile, time
 from server_test import Server, Conn, check, fails
 
 def main():
@@ -124,6 +124,51 @@ def main():
     a.cmd("SET\tsx\tnew")
     sid = b.cmd("SNAPSHOT")[1:-1]
     check("snapshot in txn: BEGIN-time committed value", c.cmd(f"SGET\t{sid}\tsx"), "=old\n")
+    b.cmd("ROLLBACK")
+
+    # Expiry inside a transaction: reads use the BEGIN-time view.
+    # A key that was alive at BEGIN stays visible (with a stable TTL) until
+    # the transaction ends, although other clients already see it expired.
+    a.cmd("SET\tex1\tv"); a.cmd("PEXPIRE\tex1\t300")
+    a.cmd("BEGIN")
+    check("expiry: alive at BEGIN", a.cmd("GET\tex1"), "=v\n")
+    pttl1 = int(a.cmd("PTTL\tex1")[1:])
+    time.sleep(0.5)
+    check("expiry: other client sees it expired", b.cmd("GET\tex1"), "NIL\n")
+    check("expiry: still visible in the txn", a.cmd("GET\tex1"), "=v\n")
+    check("expiry: still listed in the txn", "ex1" in a.cmd("KEYS"), True)
+    check("expiry: TTL is relative to BEGIN", abs(int(a.cmd("PTTL\tex1")[1:]) - pttl1) < 100, True)
+    check("expiry: read-only commit", a.cmd("COMMIT"), "OK\n")
+    check("expiry: gone after the txn", a.cmd("GET\tex1"), "NIL\n")
+    # A key that expired before BEGIN is invisible from the start.
+    a.cmd("SET\tex2\tv"); a.cmd("PEXPIRE\tex2\t100"); time.sleep(0.3)
+    a.cmd("BEGIN"); check("expiry: dead before BEGIN", a.cmd("GET\tex2"), "NIL\n"); a.cmd("ROLLBACK")
+    # Writing a key that expired after BEGIN is a conflict (the txn read it alive).
+    a.cmd("SET\tex3\t5"); a.cmd("PEXPIRE\tex3\t300")
+    a.cmd("BEGIN"); check("expiry: INCR on live key", a.cmd("INCR\tex3"), "=6\n")
+    time.sleep(0.5)
+    check("expiry: write to a key that expired meanwhile conflicts", a.cmd("COMMIT"), "ERR conflict\n")
+    check("expiry: nothing applied", c.cmd("GET\tex3"), "NIL\n")
+    a.cmd("BEGIN"); a.cmd("INCR\tex3")
+    check("expiry: retry commits", a.cmd("COMMIT"), "OK\n")
+    check("expiry: retry result", c.cmd("GET\tex3"), "=1\n")
+    # Other writes of the same txn don't conflict with an unrelated expiry.
+    a.cmd("SET\tex4\tv"); a.cmd("PEXPIRE\tex4\t300")
+    a.cmd("BEGIN"); a.cmd("SET\tex5\tmine"); time.sleep(0.5)
+    check("expiry: unrelated key expired, no conflict", a.cmd("COMMIT"), "OK\n")
+    # EXPIRE inside a txn still fixes its deadline when it runs.
+    a.cmd("SET\tex6\tv")
+    a.cmd("BEGIN"); a.cmd("PEXPIRE\tex6\t300")
+    check("expiry: own EXPIRE visible", int(a.cmd("PTTL\tex6")[1:]) > 0, True)
+    check("expiry: EXPIRE commits", a.cmd("COMMIT"), "OK\n")
+    time.sleep(0.5)
+    check("expiry: deadline held", c.cmd("GET\tex6"), "NIL\n")
+    # A snapshot taken inside a txn is the BEGIN-time state, expiring keys included.
+    a.cmd("SET\tex7\tv"); a.cmd("PEXPIRE\tex7\t300")
+    b.cmd("BEGIN"); time.sleep(0.5)
+    sid = b.cmd("SNAPSHOT")[1:-1]
+    check("expiry: snapshot in txn, read in the txn", b.cmd(f"SGET\t{sid}\tex7"), "=v\n")
+    check("expiry: snapshot read outside, key expired by now", c.cmd(f"SGET\t{sid}\tex7"), "NIL\n")
     b.cmd("ROLLBACK")
 
     # kill -9: committed transactions survive, aborted ones leave no trace.
