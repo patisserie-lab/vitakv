@@ -9,6 +9,11 @@ VITAC="${VITAC:-$(command -v vitac || echo /workspace/vita/target/debug/vitac)}"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 cp "$ROOT"/src/*.vita "$WORK/"
 fail=0
+# INFO's vita_ref (src/vita_ref.vita) must be the short form of VITA_REF.
+want_ref="$(tr -d '[:space:]' < "$ROOT/VITA_REF")"; want_ref="${want_ref:0:7}"
+got_ref="$(sed -n 's/.*"\([0-9a-f][0-9a-f]*\)".*/\1/p' "$ROOT/src/vita_ref.vita" | head -1)"
+if [ "$got_ref" = "$want_ref" ]; then echo "ok   vita_ref $got_ref matches VITA_REF"
+else echo "FAIL vita_ref: src/vita_ref.vita has '$got_ref', VITA_REF starts with '$want_ref'"; fail=1; fi
 for t in "$HERE"/*_test.vita; do
   name="$(basename "$t" .vita)"; cp "$t" "$WORK/"
   echo "== $name: interpreter"
