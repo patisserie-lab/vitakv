@@ -16,9 +16,8 @@ non-empty request line, and must keep serving the other clients. Parts:
   C. random garbage: lines of random bytes (tabs, CR, NUL, invalid UTF-8,
      verbs) with a PING sentinel; replies must be well-formed and one per
      line. Then kill -9 and restart: the WAL with that data must replay.
-  Known issues are non-strict (XFAIL/XPASS don't fail the run): a CR in a key
-  or value is accepted today, and the CR of a CRLF ending counts towards the
-  1 MiB limit.
+  CR inside a line must get ERR request may not contain CR; the 1 MiB limit
+  excludes a CRLF ending too.
   D. disconnects: mid-line (the partial command must not run), mid-
      transaction (rolled back, no conflict left behind), with thousands of
      unread replies queued.
@@ -235,6 +234,7 @@ def exchange(port, timeout, data, n):
 def part_b(args, port):
     T = lambda *f: "\t".join(f).encode()
     U = b"ERR unknown command\n"
+    CRERR = b"ERR request may not contain CR\n"
     cases = [
         ("empty lines get no reply", b"\n\n\r\n\nPING\n", [b"PONG\n"], None),
         ("CRLF", T("SET", "b:crlf", "1") + b"\r\n" + T("GET", "b:crlf") + b"\r\n", [b"OK\n", b"=1\n"], None),
@@ -255,15 +255,18 @@ def part_b(args, port):
         ("invalid UTF-8 value", b"SET\tb:u\t\xff\xfe\nGET\tb:u\n", [b"ERR request is not UTF-8\n", b"NIL\n"], None),
         ("invalid UTF-8 verb", b"\xffGET\nPING\n", [b"ERR request is not UTF-8\n", b"PONG\n"], None),
         ("truncated UTF-8 key", b"GET\t\xd0\nPING\n", [b"ERR request is not UTF-8\n", b"PONG\n"], None),
-        ("CR inside a key is rejected", T("SET", "b:k\rx", "v") + b"\n", [b"ERR usage: SET key value\n"],
-         "known spec mismatch 1 (fix coming): a key containing CR must be rejected, expected a reply starting with ERR, any ERR"),
-        ("CR inside a value is rejected", T("SET", "b:cr", "a\rb") + b"\n", [b"ERR usage: SET key value\n"],
-         "known spec mismatch 1 (fix coming): a value containing CR must be rejected, expected a reply starting with ERR, any ERR"),
+        # CR inside a line: ERR request may not contain CR, not run, connection stays open (PROTOCOL.md).
+        ("CR inside a key is rejected, connection stays open", T("SET", "b:k\rx", "v") + b"\nPING\n",
+         [CRERR, b"PONG\n"], None),
+        ("CR inside a value is rejected", T("SET", "b:cr", "a\rb") + b"\nPING\n" + T("GET", "b:cr") + b"\n",
+         [CRERR, b"PONG\n", b"NIL\n"], None),
+        ("CR at the end of a line before CRLF", b"PING\r\r\nPING\n", [CRERR, b"PONG\n"], None),
+        ("invalid UTF-8 line is skipped, connection stays open (PROTOCOL error table)",
+         b"\xff\nSET\tb:u8\t\xc3(\nPING\n" + T("TYPE", "b:u8") + b"\n",
+         [b"ERR request is not UTF-8\n", b"ERR request is not UTF-8\n", b"PONG\n", b"=none\n"], None),
     ]
     for name, data, want, known in cases:
         got = exchange(port, args.timeout, data, len(want))
-        if known and got[:1] != [b"OK\n"] and all(g.startswith(b"ERR ") for g in got):
-            got = want   # any error is fine for these
         check(f"B {name}", got, want, known)
     # 1 MiB boundaries (the limit does not count the line ending)
     for name, size, ok in (("exactly 1 MiB", MiB, True), ("1 MiB - 1", MiB - 1, True), ("1 MiB + 1", MiB + 1, False)):
@@ -282,9 +285,22 @@ def part_b(args, port):
             got = repr(e).encode()
         c.close()
         check(f"B {name}", got, b"OK\n" if ok else b"ERR line too long\n")
+    # The limit excludes the line ending, CRLF too.
     got = exchange(port, args.timeout, b"SET\tb:big\t" + b"x" * (MiB - 10) + b"\r\nPING\n", 2)
-    check("B exactly 1 MiB + CRLF", got, [b"OK\n", b"PONG\n"],
-          "known spec mismatch 2 (fix coming): the 1 MiB limit excludes the line ending, so CRLF is not counted, expected OK + PONG")
+    check("B exactly 1 MiB + CRLF", got, [b"OK\n", b"PONG\n"])
+    c = Raw(port, args.timeout)
+    c.send(b"SET\tb:bigc\t" + b"x" * (MiB - 9) + b"\r\n")
+    try:
+        got = c.reply()
+        check("B 1 MiB + 1 + CRLF: connection closed", c.closed(), True)
+    except (EOFError, OSError) as e:
+        got = repr(e).encode()
+    c.close()
+    check("B 1 MiB + 1 + CRLF", got, b"ERR line too long\n")
+    # The rejected command with a CR in its key was not run (KEYS can't ask
+    # for that key directly: the CR would be rejected again).
+    keys = exchange(port, args.timeout, b"KEYS\n", 1)[0]
+    check("B CR in key: key not stored", b"b:k\rx" in keys, False)
     c = Raw(port, args.timeout)
     try:
         c.send(b"y" * (2 * MiB))

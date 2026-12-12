@@ -33,8 +33,7 @@ patchelf --set-rpath '$ORIGIN' "$P/vitakv-server-walio"
 chmod 755 "$P"/vitakv "$P"/vitakv-server "$P"/vitakv-cli "$P"/vitakv-server-walio
 
 echo "== docs and BUILDINFO"
-cp README.md PROTOCOL.md VITA_REF "$P/"
-[ -f LICENSE ] && cp LICENSE "$P/"
+cp README.md PROTOCOL.md VITA_REF LICENSE "$P/"
 cp native/README.md "$P/NATIVE-README.md"
 {
   echo "tag: $TAG"
@@ -58,6 +57,8 @@ got="$(printf 'SET a 1\nGET a\nDEL a\nGET a\nQUIT\n' | ./vitakv --data data)"
 chk "vitakv stdin SET/GET" "$got" "$(printf 'OK\n1\nOK\n(nil)')"
 ./vitakv --wal-backend=walio </dev/null >/dev/null 2>err && rc=0 || rc=$?
 chk "pure vitakv rejects --wal-backend=walio" "$rc" 2
+head -1 LICENSE | grep -q "MIT License" && lic=yes || lic=no
+chk "LICENSE (MIT) in package" "$lic" yes
 
 smoke_server() { # $1 binary, $2 extra flags
   local d="$S/d-$RANDOM"; mkdir -p "$d"
