@@ -67,6 +67,7 @@ here; each entry is a self-contained report so it can be fixed later.
 | VN-028 | slow | low | both | `bytes::Bytes::find` is a byte-by-byte vita loop: 1 MiB scan ~1.4 s interpreted, ~40 ms native (`str` search is instant) | [#29](https://github.com/phosphorus-lab/vita/issues/29) | fixed in 26dacf2 |
 | VN-029 | missing feature | low | both | No checked/overflowing integer arithmetic API: overflow always terminates (exit 70), so callers must pre-check bounds | [#30](https://github.com/phosphorus-lab/vita/issues/30) | fixed in 26dacf2 (`T::checked_add` etc.) |
 | VN-030 | missing feature | low | both | No ordering comparison for strings (`<`) and no sort in the stdlib; `scan.vita` compares bytes and sorts itself | not filed yet | open |
+| VN-031 | surprising behavior | low | both | Assigning a longer array to a `$` array variable passes `vitac check` but stops at runtime with `array length mismatch` (exit 70); wrapping the array in a struct works | not filed (Croissant files) | open |
 | VN-032 | surprising behavior | medium | both | `net::poll_many` reports only the first ready socket (lowest index), so a loop that serves one socket per poll starves later sockets | [#31](https://github.com/phosphorus-lab/vita/issues/31) | worked around in vitakv |
 | VN-033 | surprising behavior | medium | native | `--c-lib PATH` records the absolute library path (NEEDED and RUNPATH), so a moved binary cannot find its C library | [#32](https://github.com/phosphorus-lab/vita/issues/32) | open; release workaround uses `patchelf` and `$ORIGIN` |
 
@@ -632,6 +633,23 @@ here; each entry is a self-contained report so it can be fixed later.
 - Expected: comparison operators (`<`, `>`, `<=`, `>=`) on `str`, and a way to sort an array.
 - Actual: `"a" < "b"` fails to compile with `this comparison is not defined for these operands`, exit 2. Checked on 26dacf2, interpreter.
 - Workaround (vitakv): `src/scan.vita` compares keys byte by byte (`key_cmp`, unsigned byte order, a prefix sorts first) and sorts with its own stable bottom-up merge sort.
+- Status (2026-12-12): open.
+
+### VN-031: Reassigning a `$` array variable to a different length passes check, then stops at runtime
+- Category: surprising behavior
+- Severity: low
+- Vita commit: 26dacf2dccf0dc1798f81f93997b68d3d92c9357
+- Mode: both
+- Found by: Éclair (vitakv-cli `--retry`, #36)
+- Issue: not filed yet
+- Repro:
+  ```
+  fn grow(a: str[]) -> str[] { $b = [""; a.len() + 1]; * i: 0..a.len() { b[i] = a[i]; } b }
+  @fn main() { $a = [""; 0]; a = grow(a); io::writeln("grew"); }
+  ```
+- Expected: either `vitac check` rejects the assignment (it already rejects `a = [""; 2]` with `expected cell<str>[0], got cell<str>[2]`), or the variable takes the new array, since a `str[]` return type has no fixed length.
+- Actual: `vitac check` exits 0; `vitac run` and native `-O2` both print `vita: array length mismatch` at the `a = grow(a)` line and exit 70.
+- Workaround (vitakv, #36): keep the array in a struct (`@struct List { a: str[] }`) and replace the whole struct; `store.vita` already works this way by returning a new `Store`.
 - Status (2026-12-12): open.
 
 ### VN-032: `net::poll_many` reports only the first ready socket

@@ -40,4 +40,10 @@ for mode in run nat; do
   session "$mode" > "$WORK/$mode.out"
   if diff -u "$HERE/expected.txt" "$WORK/$mode.out"; then echo "client $mode: ok"; else echo "client $mode: FAILED"; fail=1; fi
 done
+
+# M4 features (#36) against the real server: --scan, --txn, --retry.
+SRV_BIN="$WORK/server"
+if "$VITAC" $OPT "$ROOT/src/server.vita" -o "$SRV_BIN" 2> "$WORK/build-srv.log"; then
+  if python3 "$HERE/cli_m4_test.py" --server "$SRV_BIN" --cli "$WORK/cli" > "$WORK/m4.out"; then echo "client m4: ok"; else cat "$WORK/m4.out"; echo "client m4: FAILED"; fail=1; fi
+else cat "$WORK/build-srv.log"; echo "client m4: server build FAILED"; fail=1; fi
 exit $fail
