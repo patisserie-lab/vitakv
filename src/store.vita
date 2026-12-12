@@ -138,6 +138,13 @@ impl Store {
 
 @fn expired_at(s: Store, i: usize, now: i64) -> bool { s.exps[i] != 0i64 && s.exps[i] <= now }
 
+// The keys (one per line) of the entries that purge(s, now) would remove.
+@fn expired_keys(s: Store, now: i64) -> str {
+    $r = "";
+    * i: 0usize..s.keys.len() { ? expired_at(s, i, now) { r = str::format("{}{}\n", r, s.keys[i]); } }
+    r
+}
+
 // The store without entries whose expiry time is at or before `now`.
 // Returns `s` itself (no copy) when nothing has expired.
 @fn purge(s: Store, now: i64) -> Store {

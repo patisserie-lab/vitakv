@@ -27,6 +27,11 @@
 // purges expired keys (lazy expiry) and the server calls sweep() about once
 // a second (periodic expiry). Purging is not logged: the WAL stores
 // absolute times, so a replayed expired key is purged the same way.
+// Inside a transaction every read uses the time of its outermost BEGIN
+// (tnow), so a key that was alive at BEGIN stays visible, with a stable TTL,
+// until the transaction ends. Expiry counts as a commit for conflict
+// detection (expire_committed): committing a write to a key that expired
+// after BEGIN gives ERR conflict.
 
 #stdlib::string;
 #stdlib::time;
@@ -55,7 +60,7 @@
 
 // `begin_seq` and `base` (the committed store) are taken at the outermost
 // BEGIN.
-@struct Conn { db: db::Db, ops: str, marks: usize[], begin_seq: i64, base: store::Store }
+@struct Conn { db: db::Db, ops: str, marks: usize[], begin_seq: i64, begin_ms: i64, base: store::Store }
 
 @struct Out { conn: Conn, shared: Shared, reply: str, close: bool }
 
@@ -69,11 +74,11 @@ impl Shared {
 impl Conn {
     // A new connection starts outside any transaction with the committed store.
     @fn new(sh: Shared) -> Conn {
-        .{ db = db::with_store(db::Db::new(), sh.committed), ops = "", marks = [0; 0], begin_seq = 0i64, base = sh.committed }
+        .{ db = db::with_store(db::Db::new(), sh.committed), ops = "", marks = [0; 0], begin_seq = 0i64, begin_ms = 0i64, base = sh.committed }
     }
     // A placeholder with an empty store (not tied to a Shared).
     @fn blank() -> Conn {
-        .{ db = db::Db::new(), ops = "", marks = [0; 0], begin_seq = 0i64, base = store::Store::empty() }
+        .{ db = db::Db::new(), ops = "", marks = [0; 0], begin_seq = 0i64, begin_ms = 0i64, base = store::Store::empty() }
     }
 }
 
@@ -182,11 +187,24 @@ fn replace_ops(st: store::Store) -> str {
 
 @fn now_ms() -> i64 { time::now_ns() / 1000000i64 }
 
-// Periodic expiry: drop expired keys from the committed store.
-@fn sweep(sh: Shared) -> Shared {
-    sh.committed = store::purge(sh.committed, now_ms());
+// The clock a connection reads with: inside a transaction the time of its
+// outermost BEGIN (so an open transaction sees the same keys and TTLs
+// throughout), otherwise the current time.
+fn tnow(c: Conn) -> i64 { db::depth(c.db) > 0 ? { c.begin_ms }! { now_ms() } }
+
+// Drops keys that expired at `now` from the committed store. Expiry counts as
+// a commit for conflict detection: a transaction that writes a key that
+// expired after its BEGIN gets ERR conflict (it read the key alive).
+fn expire_committed(sh: Shared, now: i64) -> Shared {
+    $dead = store::expired_keys(sh.committed, now);
+    ? dead.byte_len() == 0 { return sh; }
+    sh = note_commit(sh, dead);
+    sh.committed = store::purge(sh.committed, now);
     sh
 }
+
+// Periodic expiry: drop expired keys from the committed store.
+@fn sweep(sh: Shared) -> Shared { expire_committed(sh, now_ms()) }
 
 // "a\tb\tc" -> ["a", "b", "c"]; "" -> []
 fn fields(line: str) -> str[] { line.byte_len() == 0 ? { [""; 0] }! { line.split("\t") } }
@@ -228,7 +246,7 @@ fn usage(c: Conn, sh: Shared, u: str) -> Out { out(c, sh, err(str::format("usage
 // transaction on the private view (recorded in the write-set), otherwise on
 // the committed store, logging the key's resulting entry.
 fn write(c: Conn, sh: Shared, op: str) -> Out {
-    $r = ops::run(view(c, sh), op, now_ms());
+    $r = ops::run(view(c, sh), op, tnow(c));
     ? r.err.byte_len() > 0 { return out(c, sh, err(r.err)); }
     ? !r.changed { return out(c, sh, r.reply); }
     db::depth(c.db) > 0 ? {
@@ -410,7 +428,7 @@ fn do_ttl(c: Conn, sh: Shared, f: str[], verb: str) -> Out {
     ? !store::has(v, f[1]) { return out(c, sh, value("-2")); }
     $e = store::exp_of(v, f[1]);
     ? e == 0i64 { return out(c, sh, value("-1")); }
-    $left = e - now_ms();
+    $left = e - tnow(c);
     ? left < 1i64 { left = 1i64; }
     out(c, sh, value(str::format("{}", verb == "TTL" ? { (left + 999i64) / 1000i64 }! { left })))
 }
@@ -502,7 +520,7 @@ fn parse_id(text: str) -> Result<usize, str> {
 // transaction reads from (as of its BEGIN), never its own writes.
 fn do_snapshot(c: Conn, sh: Shared) -> Out {
     $id = sh.next_id;
-    $st = db::depth(c.db) > 0 ? { store::purge(c.base, now_ms()) }! { sh.committed };
+    $st = db::depth(c.db) > 0 ? { store::purge(c.base, tnow(c)) }! { sh.committed };
     sh.snaps = db::Snaps::Snap(db::SnapEntry { id = id, state = st, rest = sh.snaps });
     sh.next_id = id + 1;
     out(c, sh, value(str::format("{}", id)))
@@ -528,7 +546,7 @@ fn do_sget(c: Conn, sh: Shared, f: str[]) -> Out {
     parse_id(f[1]) => {
         Result::Ok(id) => find_snapshot(sh, id) => {
             Result::Ok(snap) => {
-                $st = store::purge(snap, now_ms());
+                $st = store::purge(snap, tnow(c));
                 ? !kind_ok(st, f[2], "string") { return out(c, sh, err(ops::wrong_type())); }
                 store::get(st, f[2]) => {
                     Result::Ok(v) => out(c, sh, value(v)),
@@ -545,7 +563,7 @@ fn do_restore(c: Conn, sh: Shared, f: str[]) -> Out {
     ? f.len() != 2 { return usage(c, sh, "RESTORE id"); }
     parse_id(f[1]) => {
         Result::Ok(id) => find_snapshot(sh, id) => {
-            Result::Ok(snap) => { $st = store::purge(snap, now_ms()); db::depth(c.db) > 0 ? {
+            Result::Ok(snap) => { $st = store::purge(snap, tnow(c)); db::depth(c.db) > 0 ? {
                 c.db = db::with_store(c.db, st);
                 c.ops = str::format("{}{}", c.ops, replace_ops(st));
                 out(c, sh, "OK\n")
@@ -558,10 +576,11 @@ fn do_restore(c: Conn, sh: Shared, f: str[]) -> Out {
     }
 }
 
-fn do_begin(c: Conn, sh: Shared) -> Out {
+fn do_begin(c: Conn, sh: Shared, now: i64) -> Out {
     c = sync_view(c, sh);
     ? db::depth(c.db) == 0 {
         c.begin_seq = sh.seq;
+        c.begin_ms = now;
         c.base = sh.committed;
     }
     c.db = db::begin(c.db);
@@ -707,7 +726,7 @@ fn do_load(c: Conn, sh: Shared, line: str) -> Out {
     $path = line.after("\t");
     ? !line.contains("\t") || path.byte_len() == 0 { return usage(c, sh, "LOAD path"); }
     persist::load(path) => {
-        Result::Ok(loaded) => { $s = store::purge(loaded, now_ms()); db::depth(c.db) > 0 ? {
+        Result::Ok(loaded) => { $s = store::purge(loaded, tnow(c)); db::depth(c.db) > 0 ? {
             c.db = db::with_store(c.db, s);
             c.ops = str::format("{}{}", c.ops, replace_ops(s));
             out(c, sh, value(str::format("{}", store::size(s))))
@@ -741,8 +760,7 @@ fn do_info(c: Conn, sh: Shared, clients: usize) -> Out {
     ? line.byte_len() == 0 { return out(c, sh, ""); }
     // Lazy expiry: purge before every request.
     $now = now_ms();
-    sh.committed = store::purge(sh.committed, now);
-    ? db::depth(c.db) > 0 { c.db = db::with_store(c.db, store::purge(db::current(c.db), now)); }
+    sh = expire_committed(sh, now);
     c = sync_view(c, sh);
     $f = fields(line);
     $verb = f[0].upper();
@@ -782,7 +800,7 @@ fn do_info(c: Conn, sh: Shared, clients: usize) -> Out {
         "SNAPSHOT" => do_snapshot(c, sh),
         "SGET" => do_sget(c, sh, f),
         "RESTORE" => do_restore(c, sh, f),
-        "BEGIN" => do_begin(c, sh),
+        "BEGIN" => do_begin(c, sh, now),
         "COMMIT" => do_commit(c, sh),
         "ROLLBACK" => do_rollback(c, sh),
         "DEPTH" => out(c, sh, value(str::format("{}", db::depth(c.db)))),

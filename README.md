@@ -221,6 +221,8 @@ type replies `ERR wrong type`.
 | expiry (any key) | `EXPIRE`, `PEXPIRE`, `TTL`, `PTTL`, `PERSIST` |
 | any | `DEL`, `TYPE`, `KEYS`, `COUNT`, `SCAN` (cursor, `MATCH`/`PREFIX`/`START`/`END`/`COUNT`; stable under concurrent writes) |
 
+Inside a transaction, expiry is evaluated at the time of its `BEGIN` and
+writing a key that expired since then gives `ERR conflict`.
 Expiry is lazy (every request first drops expired keys) plus a sweep about
 once a second; deadlines are absolute, so they hold across restarts.
 Every write is logged as the key's resulting entry (type, contents and

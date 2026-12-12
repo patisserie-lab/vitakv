@@ -181,6 +181,15 @@ write commands (`INCR`, pushes and pops, `HSET`, `SADD`, ...) keep it.
 Inside a transaction, `EXPIRE` fixes the deadline when it runs, not at
 `COMMIT`.
 
+A transaction also reads expiry as of its outermost `BEGIN`. A key that was alive
+at `BEGIN` stays visible inside the transaction until it ends, even after
+its time has passed (other clients already see it as missing), and `TTL`/
+`PTTL` are measured from `BEGIN`. A key that was already expired at
+`BEGIN` is missing throughout. Expiry counts as a commit for conflict
+detection: if the transaction writes a key that expired after its
+`BEGIN`, `COMMIT` replies `ERR conflict` (it would otherwise apply, for example,
+an `INCR` to a value that no longer exists).
+
 | Command | Reply | Errors |
 |---|---|---|
 | `EXPIRE key seconds` | `=1` if the key exists (it now expires after `seconds`), `=0` if not. `0` or less deletes the key. | `ERR not an integer`, `ERR invalid expire time` |
