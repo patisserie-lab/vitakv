@@ -6,3 +6,7 @@
 # Python bytecode (tests import server_test)
 __pycache__/
 *.pyc
+
+# bench output (tests/bench)
+/bench-out/
+/.bench-data/

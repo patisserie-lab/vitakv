@@ -1,0 +1,130 @@
+name: Nightly benchmark
+
+# Throughput (ops/s) and p50/p99 latency of vitakv-server for 1/4/16/64
+# concurrent clients (tests/bench). Not a required PR check.
+on:
+  schedule:
+    - cron: '30 19 * * *'   # 02:30 Bangkok, after nightly kill -9 (02:00)
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: Seconds per client count (default 10 native, 5 interpreter)
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  vitac:
+    name: Build vitac
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: ref
+        run: echo "sha=$(tr -d '[:space:]' < VITA_REF)" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: vitac-bin
+          key: vitac-${{ runner.os }}-${{ steps.ref.outputs.sha }}
+      # vitac needs Rust >= 1.95 (VN-014).
+      - name: Set up Rust and Clang/LLVM 18
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install stable --profile minimal
+          echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18 lld-18 libclang-rt-18-dev
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+      - name: Build vitac at VITA_REF
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          SHA: ${{ steps.ref.outputs.sha }}
+        run: |
+          git init -q vita
+          git -C vita fetch -q --depth 1 https://github.com/phosphorus-lab/vita "$SHA"
+          git -C vita checkout -q FETCH_HEAD
+          (cd vita && cargo build --release --bin vitac --locked --offline)
+          mkdir -p vitac-bin && install -m 755 vita/target/release/vitac vitac-bin/vitac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vitac
+          path: vitac-bin/vitac
+          retention-days: 3
+
+  bench:
+    name: bench (${{ matrix.name }})
+    needs: vitac
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: native -O2 / pure,  id: native-pure,  mode: native, backend: pure,  opt: -O2 }
+          - { name: native -O2 / walio, id: native-walio, mode: native, backend: walio, opt: -O2 }
+          - { name: interpreter / pure, id: interpreter,  mode: run,    backend: pure,  opt: '' }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18 lld-18 libclang-rt-18-dev
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v4
+        with:
+          name: vitac
+          path: vitac-bin
+      - name: Run benchmark
+        env:
+          MODE: ${{ matrix.mode }}
+          BACKEND: ${{ matrix.backend }}
+          OPT: ${{ matrix.opt }}
+          DURATION: ${{ inputs.duration }}
+        run: |
+          chmod +x vitac-bin/vitac
+          export VITAC="$PWD/vitac-bin/vitac"
+          # Data dir on the runner's real disk (not tmpfs): every write fsyncs.
+          export DATA_BASE="$GITHUB_WORKSPACE/.bench-data" OUT="$GITHUB_WORKSPACE/bench-out"
+          [ -n "$DURATION" ] || unset DURATION
+          tests/bench/run_bench.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ matrix.id }}
+          path: bench-out
+          retention-days: 90
+
+  summary:
+    name: Combined results
+    needs: bench
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bench-*
+          path: results
+      - name: Combine
+        run: |
+          ls -R results
+          python3 tests/bench/bench.py combine --out bench-summary results/bench-*/bench.json
+          cat bench-summary/bench.md >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo
+            echo "Data dir filesystem and CPU (per job): see env.txt in each bench-* artifact."
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cp results/bench-*/env.txt bench-summary/ 2>/dev/null || true
+          for d in results/bench-*; do cp "$d/env.txt" "bench-summary/env-$(basename "$d").txt"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-summary
+          path: bench-summary
+          retention-days: 90
