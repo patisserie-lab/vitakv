@@ -154,6 +154,18 @@ jobs:
           MODE=native ITERATIONS=30 bash tests/fuzz/run_proto_fuzz.sh
           MODE=run ITERATIONS=5 bash tests/fuzz/run_proto_fuzz.sh
 
+      # Snapshot isolation (#35): model-checked concurrent clients + threaded
+      # lost-update / bank / write-skew checks.
+      - name: Isolation fuzz (native, then interpreter)
+        env:
+          OPT: ${{ matrix.opt }}
+        run: |
+          export VITAC="$PWD/vitac-bin/vitac" ARTIFACTS="$RUNNER_TEMP/proto-fuzz"
+          export SEED=$(( (RANDOM << 15) | RANDOM ))
+          echo "seed=$SEED vitakv=$GITHUB_SHA vita=$(cat VITA_REF) opt=$OPT"
+          MODE=native ITERATIONS=10 bash tests/fuzz/run_isolation_fuzz.sh
+          MODE=run ITERATIONS=4 bash tests/fuzz/run_isolation_fuzz.sh
+
       - name: Upload fuzz failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
