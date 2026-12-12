@@ -20,11 +20,14 @@
 // is sent again, up to N more times. Only the replies of the last attempt
 // are printed. --txn wraps the command (or all of stdin) in BEGIN/COMMIT and
 // retries 5 times unless --retry says otherwise; the BEGIN/COMMIT replies
-// are printed only when COMMIT fails.
+// are printed only when COMMIT fails. BEGIN, COMMIT and ROLLBACK are not
+// allowed inside --txn (exit 2).
 //
-// Exit status: 0 ok; 1 the single command got ERR, a --txn COMMIT failed,
-// or a block still conflicted after its retries; 2 usage; 3 connection
-// problem.
+// Exit status: 0 ok; 1 the single command got ERR, any command in a --txn
+// got ERR (argument or stdin alike), a --txn COMMIT failed, a block still
+// conflicted after its retries, or the server refused the connection with
+// `ERR max clients reached` (the CLI stops there instead of sending more);
+// 2 usage; 3 connection problem.
 
 #stdlib::bytes;
 #stdlib::io;
@@ -151,8 +154,9 @@ fn read_line(c: Conn) -> Got {
 // `out` is "" or lines separated by "\n" (no trailing newline).
 @struct Replied { conn: Conn, head: str, items: str[], out: str }
 
-// A growable list. A `$` array variable keeps its first length (assigning a
-// longer array panics with "array length mismatch"), but a struct holding
+// A growable list. An unannotated `$` array variable keeps its first length
+// (assigning a longer or shorter array panics with "array length mismatch",
+// VN-031), but a struct holding
 // the array can be replaced freely, so growing copies into a new List.
 @struct List { a: str[] }
 
@@ -195,6 +199,10 @@ fn show_out(out: str) { ? out.byte_len() > 0 { io::writeln(out); } }
 
 fn verb(req: str) -> str { req.before("\t").upper() }
 
+// The server sends this instead of serving a new connection and then closes
+// it (#79), so nothing more can be sent after it.
+fn refused(head: str) -> bool { head == "ERR max clients reached" }
+
 // ---- whole SCAN ------------------------------------------------------
 
 fn scan_all(c: Conn, opts: str, raw: bool) -> bool {
@@ -231,6 +239,7 @@ fn run_block(c: Conn, lines: str[], raw: bool) -> Ran {
         outs = pushed(outs, r.out);
         last = r.head;
         ? wire::is_error(r.head) { err = true; }
+        ? refused(r.head) { return Ran { conn = c, outs = outs.a, last = last, conflict = false, err = true }; }
     }
     Ran { conn = c, outs = outs.a, last = last, conflict = last == "ERR conflict", err = err }
 }
@@ -280,7 +289,8 @@ fn stdin_session(c: Conn, o: Opts) -> Session {
                     $r = run_retrying(c, block.a, o);
                     c = r.conn;
                     * i: 0..r.outs.len() { show_out(r.outs[i]); }
-                    ? r.conflict { ok = false; }
+                    ? r.conflict || refused(r.last) { ok = false; }
+                    ? refused(r.last) { return Session { conn = c, ok = false, quit = true }; }
                     block = empty_list();
                 }
             }! {
@@ -288,6 +298,7 @@ fn stdin_session(c: Conn, o: Opts) -> Session {
                 $r = reply(c, o.raw);
                 c = r.conn;
                 show_out(r.out);
+                ? refused(r.head) { return Session { conn = c, ok = false, quit = true }; }
                 ? v == "QUIT" { return Session { conn = c, ok = ok, quit = true }; }
             };
         }
@@ -298,13 +309,25 @@ fn stdin_session(c: Conn, o: Opts) -> Session {
 // --txn: BEGIN, the commands, COMMIT, retried on conflict.
 fn txn_session(c: Conn, o: Opts) -> bool {
     $lines = pushed(empty_list(), "BEGIN");
-    o.has_cmd ? { lines = pushed(lines, o.words); }! {
+    o.has_cmd ? {
+        $v = verb(o.words);
+        ? v == "BEGIN" || v == "COMMIT" || v == "ROLLBACK" {
+            usage(str::format("--txn adds BEGIN and COMMIT itself; {} is not allowed in its input", v));
+        }
+        lines = pushed(lines, o.words);
+    }! {
         $more = true;
         * more {
             io::readln() => {
                 Result::Ok(line) => {
                     $req = wire::request(line);
-                    ? req.byte_len() > 0 { lines = pushed(lines, req); }
+                    ? req.byte_len() > 0 {
+                        $v = verb(req);
+                        ? v == "BEGIN" || v == "COMMIT" || v == "ROLLBACK" {
+                            usage(str::format("--txn adds BEGIN and COMMIT itself; {} is not allowed in its input", v));
+                        }
+                        lines = pushed(lines, req);
+                    }
                 },
                 Result::Err(_) => { more = false; },
             };
@@ -317,7 +340,7 @@ fn txn_session(c: Conn, o: Opts) -> bool {
     * i: 0..n {
         ? committed && (i == 0 || i == n - 1) { }! { show_out(r.outs[i]); }
     }
-    committed && !(o.has_cmd && r.err)
+    committed && !r.err
 }
 
 fn main() {

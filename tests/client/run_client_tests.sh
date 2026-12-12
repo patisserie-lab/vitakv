@@ -44,6 +44,9 @@ done
 # M4 features (#36) against the real server: --scan, --txn, --retry.
 SRV_BIN="$WORK/server"
 if "$VITAC" $OPT "$ROOT/src/server.vita" -o "$SRV_BIN" 2> "$WORK/build-srv.log"; then
-  if python3 "$HERE/cli_m4_test.py" --server "$SRV_BIN" --cli "$WORK/cli" > "$WORK/m4.out"; then echo "client m4: ok"; else cat "$WORK/m4.out"; echo "client m4: FAILED"; fail=1; fi
+  for mode in nat run; do
+    if [ "$mode" = run ]; then m4cli="$VITAC run $ROOT/src/vitakv_cli.vita --"; else m4cli="$WORK/cli"; fi
+    if python3 "$HERE/cli_m4_test.py" --server "$SRV_BIN" --cli "$m4cli" > "$WORK/m4-$mode.out"; then echo "client m4 $mode: ok"; else cat "$WORK/m4-$mode.out"; echo "client m4 $mode: FAILED"; fail=1; fi
+  done
 else cat "$WORK/build-srv.log"; echo "client m4: server build FAILED"; fail=1; fi
 exit $fail

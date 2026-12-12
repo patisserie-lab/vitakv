@@ -43,6 +43,25 @@ class Proxy:
             dst.sendall(d)
         dst.close()
 
+class FullServer:
+    """Acts like a server at its client limit (#79): reads the first request
+    line, answers ERR max clients reached and closes the connection."""
+    def __init__(self):
+        self.ls = socket.socket(); self.ls.bind(("127.0.0.1", 0)); self.ls.listen(8)
+        self.my_port = self.ls.getsockname()[1]
+        threading.Thread(target=self.loop, daemon=True).start()
+    def loop(self):
+        while True:
+            c, _ = self.ls.accept()
+            buf = b""
+            while b"\n" not in buf:
+                d = c.recv(65536)
+                if not d: break
+                buf += d
+            try: c.sendall(b"ERR max clients reached\r\n")
+            except OSError: pass
+            c.close()
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--server", required=True); ap.add_argument("--cli", required=True)
@@ -75,6 +94,31 @@ def main():
     check("txn stdin", (out, rc), ("2\n3\n3\n", 0))
     out, _, rc = run(srv.port, "--txn", "LPUSH", "n", "x")
     check("txn command error", (out, rc), ("ERR wrong type\n", 1))
+    out, _, rc = run(srv.port, "--txn", stdin="LPUSH n x\n")
+    check("txn stdin command error exits 1", (out, rc), ("ERR wrong type\n", 1))
+    out, _, rc = run(srv.port, "--txn", stdin="INCR n\nLPUSH n x\n")
+    check("txn stdin later command error exits 1", (out, rc), ("4\nERR wrong type\n", 1))
+    a.cmd("SET\tn\t3")
+    for inner in ("BEGIN", "COMMIT", "ROLLBACK"):
+        out, err, rc = run(srv.port, "--txn", stdin=f"INCR m\n{inner}\nINCR m\n")
+        check(f"txn rejects {inner} in stdin", (out, rc, "not allowed" in err), ("", 2, True))
+    out, err, rc = run(srv.port, "--txn", "COMMIT")
+    check("txn rejects COMMIT argument", (out, rc, "not allowed" in err), ("", 2, True))
+    check("rejected txn sent nothing", a.cmd("GET\tm"), "NIL\n")
+
+    # server at its client limit (#79)
+    full = FullServer()
+    want = ("ERR max clients reached\n", 1, "")
+    out, err, rc = run(full.my_port, "--txn", "GET", "a")
+    check("full: txn shows refusal", (out, rc, err), want)
+    out, err, rc = run(full.my_port, "--txn", stdin="GET a\nGET b\n")
+    check("full: txn stdin shows refusal", (out, rc, err), want)
+    out, err, rc = run(full.my_port, "--retry", "2", stdin="BEGIN\nGET a\nCOMMIT\n")
+    check("full: retry block shows refusal", (out, rc, err), want)
+    out, err, rc = run(full.my_port, stdin="GET a\nGET b\n")
+    check("full: stdin stops at refusal", (out, rc, err), want)
+    out, err, rc = run(full.my_port, "GET", "a")
+    check("full: single command", (out, rc, err), want)
 
     # forced conflicts
     a.cmd("SET\tc\t0")
