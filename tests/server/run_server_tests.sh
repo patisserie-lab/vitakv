@@ -33,6 +33,7 @@ python3 "$HERE/types_test.py" --server "$WORK/vitakv-server --wal-backend=vita" 
 python3 "$HERE/scan_test.py" --server "$WORK/vitakv-server --wal-backend=vita" || fail=1
 python3 "$HERE/isolation_test.py" --server "$WORK/vitakv-server --wal-backend=vita" || fail=1
 python3 "$HERE/fairness_test.py" --server "$WORK/vitakv-server --wal-backend=vita" || fail=1
+python3 "$HERE/maxclients_test.py" --server "$WORK/vitakv-server --wal-backend=vita" || fail=1
 echo "== server: interpreter"
 python3 "$HERE/server_test.py" --server "$VITAC run $ROOT/src/server.vita --" --cli "$WORK/vitakv-cli" || fail=1
 python3 "$HERE/types_test.py" --server "$VITAC run $ROOT/src/server.vita --" || fail=1
