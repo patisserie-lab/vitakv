@@ -137,6 +137,11 @@ jobs:
           chmod +x vitac-bin/vitac
           VITAC="$PWD/vitac-bin/vitac" bash tests/server/run_server_tests.sh
 
+      - name: Client tests (vitakv-cli vs fake_server.py)
+        env:
+          OPT: ${{ matrix.opt }}
+        run: VITAC="$PWD/vitac-bin/vitac" bash tests/client/run_client_tests.sh
+
   walio:
     name: walio FFI backend (native ${{ matrix.opt }})
     needs: vitac
