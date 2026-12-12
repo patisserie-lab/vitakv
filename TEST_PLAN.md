@@ -67,6 +67,13 @@ type (crash / wrong result / confusing error / slow), vita commit, minimal repro
     lost-update (exact counter), bank (every read-only snapshot keeps the
     total) and write-skew (allowed without a guard key, never with one).
     Prints the max wait for one reply; MAX_WAIT_MS=N makes it a failure.
+  - `tests/fuzz/run_robust_fuzz.sh` (#23): concurrent model streams (one
+    key prefix and one model per client) with CRLF, empty lines and batches
+    split at random byte offsets; malformed lines checked against
+    PROTOCOL.md (1 MiB boundaries, invalid UTF-8, NUL, tab/space framing);
+    random garbage lines (one well-formed reply each), then kill -9 and WAL
+    replay; disconnects mid-line / mid-transaction / with unread replies;
+    MANY connections; a 20000-command pipeline. Known issues print XFAIL.
   - No clock injection: TTLs are either >= 1 h (TTL/PTTL checked within
     +-120 s) or a few ms followed by a 250 ms barrier before the key is read
     again.

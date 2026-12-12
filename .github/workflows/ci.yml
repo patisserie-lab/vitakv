@@ -137,6 +137,18 @@ jobs:
           chmod +x vitac-bin/vitac
           VITAC="$PWD/vitac-bin/vitac" bash tests/server/run_server_tests.sh
 
+      # Robustness (#23): concurrent model streams with random framing,
+      # malformed lines, garbage + WAL replay, disconnects, 200 connections.
+      - name: Protocol robustness fuzz (native, then interpreter)
+        env:
+          OPT: ${{ matrix.opt }}
+        run: |
+          export VITAC="$PWD/vitac-bin/vitac" ARTIFACTS="$RUNNER_TEMP/proto-fuzz"
+          export SEED=$(( (RANDOM << 15) | RANDOM ))
+          echo "seed=$SEED vitakv=$GITHUB_SHA vita=$(cat VITA_REF) opt=$OPT"
+          MODE=native ITERATIONS=3 bash tests/fuzz/run_robust_fuzz.sh
+          MODE=run ITERATIONS=1 bash tests/fuzz/run_robust_fuzz.sh
+
       - name: Client tests (vitakv-cli vs fake_server.py)
         env:
           OPT: ${{ matrix.opt }}
