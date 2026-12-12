@@ -10,9 +10,9 @@
 // Snapshot:     `VKS1 <base> <len> <adler32>\n<hex payload>` in DIR/snapshot
 //
 // The payload is hex-encoded UTF-8 so a file is always plain ASCII: a
-// truncated or partly overwritten record still reads as valid UTF-8, and
-// file::read (which terminates on invalid UTF-8, VN-025) does not kill
-// recovery. Decoded payloads:
+// truncated or partly overwritten record still reads as valid UTF-8.
+// Recovery reads with file::read_bytes, so even a record damaged with
+// non-UTF-8 bytes is reported instead of stopping the program (VN-025). Decoded payloads:
 //   SET<TAB>key<TAB>value | DEL<TAB>key | STATE<LF><persist::encode text>
 //   PUT<TAB>key<TAB>kind<TAB>expiry<TAB>value (M3: a whole typed entry, a
 //     persist v2 line; expiry is absolute Unix ms so replay is independent
@@ -229,8 +229,22 @@ fn die(msg: str) {
     process::exit(1);
 }
 
+// Reads a log file as text. Err for an I/O error or non-UTF-8 content.
+fn read_text(path: str) -> Result<str, str> {
+    file::read_bytes(path) => {
+        Result::Ok(b) => b.to_utf8() => {
+            Result::Ok(t) => Result::Ok(t),
+            Result::Err(_) => Result::Err("not valid UTF-8"),
+        },
+        Result::Err(e) => Result::Err(e),
+    }
+}
+
 fn read_snapshot(w: Wal) -> Opened {
-    $text = file::read(snap_path(w));
+    $text = read_text(snap_path(w)) => {
+        Result::Ok(t) => t,
+        Result::Err(e) => { die(str::format("corrupt snapshot ({})", e)); "" },
+    };
     $head = text.before("\n").split(" ");
     ? !text.contains("\n") || head.len() != 4 || head[0] != "VKS1" { die("corrupt snapshot (bad header)"); }
     $base = parse_num(head[1]);
@@ -265,7 +279,7 @@ fn read_snapshot(w: Wal) -> Opened {
     $go = true;
     * go && file::is_file(seg_path(w, w.next)) {
         $path = seg_path(w, w.next);
-        $r: Result<store::Store, str> = unframe(file::read(path)) => {
+        $r: Result<store::Store, str> = read_text(path) => { Result::Ok(t) => unframe(t), Result::Err(e) => Result::Err(e), } => {
             Result::Ok(p) => apply(s, p),
             Result::Err(e) => Result::Err(e),
         };
