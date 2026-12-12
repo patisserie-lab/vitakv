@@ -1,0 +1,6 @@
+SET k v
+SAVE ok.db
+LOAD bad.db
+LOAD ok.db
+GET k
+COUNT

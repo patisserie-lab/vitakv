@@ -1,0 +1,6 @@
+// The Vita commit the server was built with, as INFO reports it in
+// `vita_ref` (PROTOCOL.md). It is the first 7 characters of VITA_REF, the
+// commit CI builds vitac from; tests/unit/run_unit_tests.sh checks that the
+// two match, so update this file whenever VITA_REF changes.
+
+@fn short() -> str { "26dacf2" }

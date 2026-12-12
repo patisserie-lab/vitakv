@@ -57,6 +57,8 @@ def main():
     ap.add_argument("--cli", required=True)
     args = ap.parse_args()
     data = tempfile.mkdtemp(prefix="vkv-server-test-")
+    with open(os.path.join(os.path.dirname(__file__), "..", "..", "src", "vita_ref.vita")) as vf:
+        vita_ref = vf.read().split('"')[1]
     srv = Server(args.server, data)
     port = srv.port
 
@@ -124,7 +126,7 @@ def main():
 
     # INFO and QUIT
     info = b.cmd("INFO")
-    check("info", info, f"*6\n=version\t2.0.0\n=vita_ref\t41a15b3\n=keys\t7\n=clients\t2\n=data_dir\t{data}\n=sync\talways\n")
+    check("info", info, f"*6\n=version\t2.0.0\n=vita_ref\t{vita_ref}\n=keys\t7\n=clients\t2\n=data_dir\t{data}\n=sync\talways\n")
     q = Conn(port)
     check("quit", q.cmd("QUIT"), "OK\n")
     check("quit closes", q.s.recv(10), b"")
@@ -140,6 +142,46 @@ def main():
     check("closed after too long", lim.s.recv(10), b"")
     lim.close()
     check("server still up", b.cmd("PING"), "PONG\n")
+
+    # The 1 MiB limit does not count a CRLF ending either (PROTOCOL.md).
+    lim = Conn(port)
+    lim.send(pre + b"x" * (1048576 - len(pre)) + b"\r\n")
+    check("line of exactly 1 MiB + CRLF", lim.line(), "OK\n")
+    lim.send(b"PING\r\n")
+    check("still open after 1 MiB + CRLF", lim.line(), "PONG\n")
+    # The CR may arrive in an earlier chunk than the LF.
+    lim.send(pre + b"x" * (1048576 - len(pre)) + b"\r")
+    time.sleep(0.2)
+    lim.send(b"\n")
+    check("line of exactly 1 MiB + CRLF split across reads", lim.line(), "OK\n")
+    lim.send(pre + b"x" * (1048576 - len(pre) + 1) + b"\r\n")
+    check("line of 1 MiB + 1 + CRLF", lim.line(), "ERR line too long\n")
+    check("closed after 1 MiB + 1 + CRLF", lim.s.recv(10), b"")
+    lim.close()
+    lim = Conn(port)
+    lim.send(b"y" * 1048577 + b"\r")
+    check("1 MiB + 1 followed by a lone CR, no LF yet", lim.line(), "ERR line too long\n")
+    lim.close()
+    check("server still up after CRLF limits", b.cmd("PING"), "PONG\n")
+
+    # CR inside a key or value is rejected (PROTOCOL.md); the CR of a CRLF
+    # ending is not part of the line.
+    keys_before = b.cmd("KEYS")
+    check("CR in key", b.cmd("SET\tk\rx\tv"), "ERR request may not contain CR\n")
+    check("CR in key not stored", b.cmd("KEYS"), keys_before)
+    check("CR in value", b.cmd("SET\tcr\ta\rb"), "ERR request may not contain CR\n")
+    check("CR in value not stored", b.cmd("GET\tcr"), "NIL\n")
+    check("CR in GET key", b.cmd("GET\ta\rb"), "ERR request may not contain CR\n")
+    check("CRLF ending still fine", b.cmd("GET\ta\r"), "=1\n")
+    check("connection usable after CR", b.cmd("PING"), "PONG\n")
+
+    # LOAD of a file that is not valid UTF-8: ERR corrupt file, server stays up (#80).
+    bad = os.path.join(data, "bad-utf8.db")
+    with open(bad, "wb") as bf:
+        bf.write(b"k\ta\xff\xfeb\n")
+    check("load non-UTF-8 file", b.cmd("LOAD\t" + bad), "ERR corrupt file\n")
+    check("server still up after bad LOAD", b.cmd("PING"), "PONG\n")
+    check("store unchanged after bad LOAD", b.cmd("GET\ta"), "=1\n")
 
     # concurrent clients
     n_clients, n_ops = 4, 200

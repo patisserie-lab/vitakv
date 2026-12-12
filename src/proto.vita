@@ -40,6 +40,7 @@
 #persist;
 #scan;
 #store;
+#vita_ref;
 #wal;
 
 // Snapshot isolation (M4): `seq` counts commits. `mod_keys[i]` was last
@@ -764,7 +765,7 @@ fn do_compact(c: Conn, sh: Shared) -> Out {
 }
 
 fn do_info(c: Conn, sh: Shared, clients: usize) -> Out {
-    $vita = "41a15b3";
+    $vita = vita_ref::short();
     $r = str::format("*6\n=version\t2.0.0\n=vita_ref\t{}\n=keys\t{}\n=clients\t{}\n=data_dir\t{}\n=sync\t{}\n",
         vita, store::size(sh.committed), clients, sh.data_dir, sh.wal.on ? { "always" }! { "off" });
     out(c, sh, r)
@@ -950,6 +951,9 @@ fn install_snap(sh: Shared, n: usize, hex: str) -> Fed {
 @fn exec(c: Conn, sh: Shared, raw: str, clients: usize) -> Out {
     $line = raw.strip_suffix("\r");
     ? line.byte_len() == 0 { return out(c, sh, ""); }
+    // Only the CR right before the LF is an ending; any other CR in the line
+    // is not allowed in keys or values (PROTOCOL.md).
+    ? line.contains("\r") { return out(c, sh, err("request may not contain CR")); }
     // Lazy expiry: purge before every request.
     $now = now_ms();
     sh = expire_committed(sh, now);
