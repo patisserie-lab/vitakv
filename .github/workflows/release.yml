@@ -1,0 +1,148 @@
+name: Release
+
+# Release binaries for tagged versions (#38).
+#   push of a tag v*        build, smoke test, package, create the GitHub release
+#   workflow_dispatch tag=  dry run: build, smoke test, package, upload artifact only
+#   pull_request touching this workflow or scripts/release.sh
+#                           dry run too, so changes to the release are tested
+#                           before they reach main (workflow_dispatch only works
+#                           once the file is on the default branch)
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version name for the dry-run package (e.g. v0.2.0)
+        required: true
+        default: v0.0.0-dryrun
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'scripts/release.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  vitac:
+    name: Build vitac
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: ref
+        run: echo "sha=$(tr -d '[:space:]' < VITA_REF)" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: vitac-bin
+          key: vitac-${{ runner.os }}-${{ steps.ref.outputs.sha }}
+      # vitac needs Rust >= 1.95 (VN-014).
+      - name: Set up Rust and Clang/LLVM 18
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install stable --profile minimal
+          echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18 lld-18 libclang-rt-18-dev
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+      - name: Build vitac at VITA_REF
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          SHA: ${{ steps.ref.outputs.sha }}
+        run: |
+          git init -q vita
+          git -C vita fetch -q --depth 1 https://github.com/phosphorus-lab/vita "$SHA"
+          git -C vita checkout -q FETCH_HEAD
+          (cd vita && cargo build --release --bin vitac --locked --offline)
+          mkdir -p vitac-bin && install -m 755 vita/target/release/vitac vitac-bin/vitac
+      - name: Record rustc used for vitac (cached with vitac)
+        run: |
+          if [ ! -f vitac-bin/rustc-version.txt ]; then
+            if command -v rustc >/dev/null; then rustc --version > vitac-bin/rustc-version.txt
+            else echo "unknown (vitac restored from a cache written by another workflow)" > vitac-bin/rustc-version.txt; fi
+          fi
+          cat vitac-bin/rustc-version.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vitac-release
+          path: vitac-bin
+          if-no-files-found: error
+          retention-days: 3
+
+  build:
+    name: Build and package (linux x86_64, -O2)
+    needs: vitac
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      release: ${{ steps.tag.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Clang/LLVM 18 and patchelf
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18 lld-18 libclang-rt-18-dev patchelf
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v4
+        with:
+          name: vitac-release
+          path: vitac-bin
+      - name: Decide tag and whether to publish
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            push) TAG="$GITHUB_REF_NAME"; REL=true ;;
+            workflow_dispatch) TAG="$INPUT_TAG"; REL=false ;;
+            *) TAG="v0.0.0-pr${{ github.event.pull_request.number }}"; REL=false ;;
+          esac
+          if ! printf '%s' "$TAG" | grep -Eq '^v[A-Za-z0-9._+-]+$'; then
+            echo "tag must look like vX.Y.Z (got '$TAG')" >&2; exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "release=$REL" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG publish_release=$REL event=$GITHUB_EVENT_NAME"
+      - name: Build, smoke test and package
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          chmod +x vitac-bin/vitac
+          export VITAC="$PWD/vitac-bin/vitac" OUT="$PWD/dist-release"
+          export RUSTC_VERSION="$(cat vitac-bin/rustc-version.txt 2>/dev/null || echo unknown)"
+          scripts/release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ steps.tag.outputs.tag }}-linux-x86_64
+          path: dist-release/
+          if-no-files-found: error
+          retention-days: 90
+
+  release:
+    name: Create GitHub release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ needs.build.outputs.tag }}-linux-x86_64
+          path: dist-release
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          ls -l dist-release
+          PRE=()
+          case "$TAG" in *-*) PRE=(--prerelease) ;; esac
+          gh release create "$TAG" dist-release/*.tar.gz dist-release/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes "${{PRE[@]}}"
