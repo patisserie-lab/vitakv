@@ -97,7 +97,7 @@ Acceptance criteria:
 
 Acceptance criteria:
 - A follower connects to a leader and streams its WAL from a given position.
-- The follower serves reads. Writes on a follower return `ERR readonly`.
+- The follower serves reads. Writes on a follower return `ERR read only`.
 - After a follower restart it resumes from its last applied position.
 - CI starts a leader and a follower and compares their contents.
 
