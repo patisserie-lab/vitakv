@@ -5,6 +5,11 @@ name: Nightly benchmark
 on:
   schedule:
     - cron: '30 19 * * *'   # 02:30 Bangkok, after nightly kill -9 (02:00)
+  # A PR touching the bench runs it once so changes are validated (not a required check).
+  pull_request:
+    paths:
+      - 'tests/bench/**'
+      - '.github/workflows/nightly-bench.yml'
   workflow_dispatch:
     inputs:
       duration:
