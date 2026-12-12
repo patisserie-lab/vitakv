@@ -57,6 +57,21 @@ got="$(printf 'SET a 1\nGET a\nDEL a\nGET a\nQUIT\n' | ./vitakv --data data)"
 chk "vitakv stdin SET/GET" "$got" "$(printf 'OK\n1\nOK\n(nil)')"
 ./vitakv --wal-backend=walio </dev/null >/dev/null 2>err && rc=0 || rc=$?
 chk "pure vitakv rejects --wal-backend=walio" "$rc" 2
+want_ver="$(sed -n 's/.*fn number() -> str { "\([^"]*\)".*/\1/p' "$ROOT/src/version.vita")"
+want_ref="$(tr -d '[:space:]' < VITA_REF)"; want_ref="${want_ref:0:7}"
+for b in vitakv vitakv-server vitakv-cli vitakv-server-walio; do
+  prog="${b%-walio}"
+  got="$("./$b" --version 2>&1)" && rc=0 || rc=$?
+  chk "$b --version" "$got rc=$rc" "$prog $want_ver (vita $want_ref) rc=0"
+  "./$b" --help >/dev/null 2>&1 && rc=0 || rc=$?
+  chk "$b --help exits 0" "$rc" 0
+done
+# A real release tag must be exactly "v" + src/version.vita (including any
+# -rc.N). PR builds use v0.0.0-prN and skip this.
+case "$TAG" in
+  v0.0.0-*) ;;
+  *) chk "tag $TAG matches version $want_ver" "${TAG#v}" "$want_ver" ;;
+esac
 head -1 LICENSE | grep -q "MIT License" && lic=yes || lic=no
 chk "LICENSE (MIT) in package" "$lic" yes
 

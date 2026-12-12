@@ -40,6 +40,7 @@
 #persist;
 #scan;
 #store;
+#version;
 #vita_ref;
 #wal;
 
@@ -766,8 +767,8 @@ fn do_compact(c: Conn, sh: Shared) -> Out {
 
 fn do_info(c: Conn, sh: Shared, clients: usize) -> Out {
     $vita = vita_ref::short();
-    $r = str::format("*6\n=version\t2.0.0\n=vita_ref\t{}\n=keys\t{}\n=clients\t{}\n=data_dir\t{}\n=sync\t{}\n",
-        vita, store::size(sh.committed), clients, sh.data_dir, sh.wal.on ? { "always" }! { "off" });
+    $r = str::format("*6\n=version\t{}\n=vita_ref\t{}\n=keys\t{}\n=clients\t{}\n=data_dir\t{}\n=sync\t{}\n",
+        version::number(), vita, store::size(sh.committed), clients, sh.data_dir, sh.wal.on ? { "always" }! { "off" });
     out(c, sh, r)
 }
 

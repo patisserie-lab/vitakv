@@ -59,6 +59,8 @@ def main():
     data = tempfile.mkdtemp(prefix="vkv-server-test-")
     with open(os.path.join(os.path.dirname(__file__), "..", "..", "src", "vita_ref.vita")) as vf:
         vita_ref = vf.read().split('"')[1]
+    with open(os.path.join(os.path.dirname(__file__), "..", "..", "src", "version.vita")) as vf:
+        version = vf.read().split('fn number() -> str { "')[1].split('"')[0]
     srv = Server(args.server, data)
     port = srv.port
 
@@ -126,7 +128,7 @@ def main():
 
     # INFO and QUIT
     info = b.cmd("INFO")
-    check("info", info, f"*6\n=version\t2.0.0\n=vita_ref\t{vita_ref}\n=keys\t7\n=clients\t2\n=data_dir\t{data}\n=sync\talways\n")
+    check("info", info, f"*6\n=version\t{version}\n=vita_ref\t{vita_ref}\n=keys\t7\n=clients\t2\n=data_dir\t{data}\n=sync\talways\n")
     q = Conn(port)
     check("quit", q.cmd("QUIT"), "OK\n")
     check("quit closes", q.s.recv(10), b"")

@@ -1,6 +1,6 @@
 // vitakv-cli: talk to vitakv-server over TCP (PROTOCOL.md).
 //
-//   vitakv-cli [--host H] [--port P] [--raw] [--retry N] [COMMAND [ARG...]]
+//   vitakv-cli [--host H] [--port P] [--raw] [--retry N] [--txn | --scan] [--help] [--version] [COMMAND [ARG...]]
 //   vitakv-cli ... --txn [--retry N] [COMMAND [ARG...]]
 //   vitakv-cli ... --scan [MATCH p] [PREFIX p] [START k] [END k] [COUNT n]
 //
@@ -35,6 +35,7 @@
 #stdlib::process;
 #stdlib::string;
 #stdlib::time;
+#version;
 #wire;
 
 @struct Opts { host: str, port: i64, raw: bool, words: str, has_cmd: bool, txn: bool, scan: bool, retries: i64 }
@@ -43,8 +44,10 @@
 
 @struct Got { conn: Conn, line: str }
 
+fn usage_text() -> str { "usage: vitakv-cli [--host H] [--port P] [--raw] [--retry N] [--txn | --scan] [--help] [--version] [COMMAND [ARG...]]" }
+
 fn usage(msg: str) -> Opts {
-    process::error(str::format("vitakv-cli: {}\nusage: vitakv-cli [--host H] [--port P] [--raw] [--retry N] [--txn | --scan] [COMMAND [ARG...]]", msg));
+    process::error(str::format("vitakv-cli: {}\n{}", msg, usage_text()));
     process::exit(2);
     Opts { host = "", port = 0, raw = false, words = "", has_cmd = false, txn = false, scan = false, retries = 0 }
 }
@@ -66,6 +69,7 @@ fn parse_args() -> Opts {
             o.has_cmd = true;
             opts_done = true;
         }! {
+            version::flag(a, "vitakv-cli", usage_text());
             ? a == "--" { opts_done = true; }
             ? a == "--raw" { o.raw = true; }
             ? a == "--txn" { o.txn = true; }

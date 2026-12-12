@@ -28,11 +28,14 @@
 #store;
 #wal;
 #walback;
+#version;
 
 @struct Opts { host: str, port: i64, data: str, walio: bool, follow_host: str, follow_port: i64 }
 
+fn usage_text() -> str { "usage: vitakv-server [--host H] [--port P] [--data DIR] [--wal-backend=vita|walio] [--follow HOST:PORT] [--help] [--version]" }
+
 fn usage(msg: str) -> Opts {
-    process::error(str::format("vitakv-server: {}\nusage: vitakv-server [--host H] [--port P] [--data DIR] [--wal-backend=vita|walio] [--follow HOST:PORT]", msg));
+    process::error(str::format("vitakv-server: {}\n{}", msg, usage_text()));
     process::exit(2);
     Opts { host = "", port = 0, data = "", walio = false, follow_host = "", follow_port = 0 }
 }
@@ -70,6 +73,7 @@ fn parse_args() -> Opts {
             }
             i += 1;
         }! {
+            version::flag(a, "vitakv-server", usage_text());
             a => {
                 "--wal-backend=walio" => {
                     ? !walback::available() { return usage("--wal-backend=walio needs a walio build (native/README.md)"); }

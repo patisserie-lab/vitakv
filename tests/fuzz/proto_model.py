@@ -614,8 +614,9 @@ class Model:
         if verb == "PING":
             return R("PONG\n")
         if verb == "INFO":
-            # vita_ref is not checked: the server hard-codes it.
-            return R("*6\n", "=version\t2.0.0\n", ("any", "=vita_ref\t"), f"=keys\t{len(self.committed)}\n",
+            # version and vita_ref are not checked: the server hard-codes them
+            # (src/version.vita, src/vita_ref.vita).
+            return R("*6\n", ("any", "=version\t"), ("any", "=vita_ref\t"), f"=keys\t{len(self.committed)}\n",
                      f"=clients\t{len(self.conns)}\n", f"=data_dir\t{self.data_dir}\n",
                      f"=sync\t{'always' if self.data_dir else 'off'}\n")
         if verb == "QUIT":
