@@ -1,0 +1,122 @@
+name: Nightly fuzz
+
+# Long runs of the three server fuzzers in tests/fuzz, larger than the PR CI:
+#   protocol model fuzz (#31)    tests/fuzz/run_proto_fuzz.sh
+#   snapshot isolation (#35)     tests/fuzz/run_isolation_fuzz.sh
+#   protocol robustness (#23)    tests/fuzz/run_robust_fuzz.sh
+# Not a required PR check. PRs that touch tests/fuzz or this file run short
+# smoke sizes.
+on:
+  schedule:
+    - cron: '0 20 * * *'   # 03:00 Bangkok, after nightly kill -9 (02:00) and bench (02:30)
+  # A PR touching the fuzzers runs them once at smoke size so changes are validated.
+  pull_request:
+    paths:
+      - 'tests/fuzz/**'
+      - '.github/workflows/nightly-fuzz.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-fuzz-${{ github.event_name == 'pull_request' && github.ref || 'nightly' }}
+  # Only PR runs get superseded; scheduled and manual runs always finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  vitac:
+    name: Build vitac
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: ref
+        run: echo "sha=$(tr -d '[:space:]' < VITA_REF)" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: vitac-bin
+          key: vitac-${{ runner.os }}-${{ steps.ref.outputs.sha }}
+      # vitac needs Rust >= 1.95 (VN-014).
+      - name: Set up Rust and Clang/LLVM 18
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install stable --profile minimal
+          echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18 lld-18 libclang-rt-18-dev
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+      - name: Build vitac at VITA_REF
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          SHA: ${{ steps.ref.outputs.sha }}
+        run: |
+          git init -q vita
+          git -C vita fetch -q --depth 1 https://github.com/phosphorus-lab/vita "$SHA"
+          git -C vita checkout -q FETCH_HEAD
+          (cd vita && cargo build --release --bin vitac --locked --offline)
+          mkdir -p vitac-bin && install -m 755 vita/target/release/vitac vitac-bin/vitac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vitac
+          path: vitac-bin/vitac
+          retention-days: 3
+
+  fuzz:
+    name: fuzz ${{ matrix.fuzzer }} (${{ matrix.name }})
+    needs: vitac
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The fuzz scripts have no WALIO switch, so native rows use the pure backend.
+          - { fuzzer: proto,     name: native -O2, id: proto-native,     mode: native, opt: -O2, iters: 500, pr_iters: 20 }
+          - { fuzzer: proto,     name: interpreter, id: proto-interp,    mode: run,    opt: '',   iters: 40,  pr_iters: 5 }
+          - { fuzzer: isolation, name: native -O2, id: isolation-native, mode: native, opt: -O2, iters: 200, pr_iters: 8 }
+          - { fuzzer: isolation, name: interpreter, id: isolation-interp, mode: run,   opt: '',   iters: 20,  pr_iters: 4 }
+          - { fuzzer: robust,    name: native -O2, id: robust-native,    mode: native, opt: -O2, iters: 20,  pr_iters: 2 }
+          - { fuzzer: robust,    name: interpreter, id: robust-interp,   mode: run,    opt: '',   iters: 3,   pr_iters: 1 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Clang/LLVM 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18 lld-18 libclang-rt-18-dev
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v4
+        with:
+          name: vitac
+          path: vitac-bin
+      - name: Run ${{ matrix.fuzzer }} fuzzer
+        env:
+          MODE: ${{ matrix.mode }}
+          OPT: ${{ matrix.opt }}
+          ITERS: ${{ matrix.iters }}
+          PR_ITERS: ${{ matrix.pr_iters }}
+          FUZZER: ${{ matrix.fuzzer }}
+        run: |
+          chmod +x vitac-bin/vitac
+          export VITAC="$PWD/vitac-bin/vitac"
+          export TMPDIR="$RUNNER_TEMP/fuzz"; mkdir -p "$TMPDIR"
+          export SEED=$(( (RANDOM << 15) | RANDOM )) ARTIFACTS="$RUNNER_TEMP/fuzz-artifacts"
+          N="$ITERS"
+          [ "$GITHUB_EVENT_NAME" = pull_request ] && N="$PR_ITERS"
+          echo "seed=$SEED iterations=$N vitakv=$GITHUB_SHA vita=$(cat VITA_REF) fuzzer=$FUZZER mode=$MODE opt=$OPT" | tee "$TMPDIR/REPRO.txt"
+          echo "rerun: SEED=$SEED MODE=$MODE OPT=$OPT ITERATIONS=$N VITAC=/path/to/vitac tests/fuzz/run_${FUZZER}_fuzz.sh" | tee -a "$TMPDIR/REPRO.txt"
+          ITERATIONS="$N" bash "tests/fuzz/run_${FUZZER}_fuzz.sh"
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-nightly-failure-${{ matrix.id }}
+          path: |
+            ${{ runner.temp }}/fuzz
+            ${{ runner.temp }}/fuzz-artifacts
+          if-no-files-found: ignore
+          retention-days: 30
