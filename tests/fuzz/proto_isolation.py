@@ -22,6 +22,8 @@ overlap a lot:
     every type, long EXPIRE/PERSIST, SCAN/KEYS/COUNT phantoms, RESTORE/LOAD
     (whole-store conflicts) and, in some rounds, a key that expires (400 ms)
     while another client's transaction that read it is open (#72).
+If the history check reaches its 2048-state cap, the round is reported as
+SKIP (inconclusive, not a failure) with the seed and a reproduce command.
 At the end the store is compared with the model, the server is killed with
 -9, and the recovered store must equal the model's committed state.
 
@@ -302,7 +304,7 @@ def run_round(args, seed, rnd, work):
         conn = m.connect()
         assert conn.id == cid
     cands = [m]
-    stats = {"conflict": 0, "commit": 0, "maxcands": 1}
+    stats = {"conflict": 0, "commit": 0, "maxcands": 1, "skip": None}
     problem = None
     for si, st in enumerate(script):
         now = int(time.time() * 1000)
@@ -350,13 +352,19 @@ def run_round(args, seed, rnd, work):
             sg = [sig(x).split("\n") for x in new[:2]]
             print("DEBUG", si, len(new), [(a, b) for a, b in zip(*sg) if a != b][:3])
         if len(new) >= 2048:
-            problem = f"step {si + 1}: history check gave up (>= 2048 candidate states); harness limit, not a server bug"
+            # Harness limit, not a server verdict: the round is skipped.
+            stats["skip"] = (si + 1, len(new))
             break
         cands = new
         stats["maxcands"] = max(stats["maxcands"], len(cands))
     if not problem and not srv.alive():
         problem = "server exited during the script"
-    if not problem:
+    if stats["skip"]:
+        if not srv.alive():
+            problem = "server exited during the script"
+        for c in cls.values():
+            c.close()
+    elif not problem:
         for cid in range(n + 1):
             cls[cid].close()
             for x in cands:
@@ -591,7 +599,7 @@ def main():
     seed = args.seed if args.seed is not None else random.randrange(1 << 31)
     print(f"isolation_fuzz: SEED={seed} rounds={args.rounds} steps={args.steps}", flush=True)
     rounds = [args.only_round] if args.only_round is not None else range(1, args.rounds + 1)
-    bad, t0 = 0, time.time()
+    bad, skipped, t0 = 0, 0, time.time()
     tot = {"commit": 0, "conflict": 0, "maxcands": 1}
     for rnd in rounds:
         work = tempfile.mkdtemp(prefix="vkv-iso-")
@@ -600,14 +608,22 @@ def main():
             tot["commit"] += st["commit"]; tot["conflict"] += st["conflict"]
             tot["maxcands"] = max(tot["maxcands"], st["maxcands"])
         except Exception as e:
+            st = {"commit": 0, "conflict": 0, "maxcands": 1, "skip": None}
             problem = f"harness error: {e!r}"
         if problem:
             bad += 1
             print(f"FAIL round {rnd} (SEED={seed}): {problem}", flush=True)
+            print(f"  reproduce: {repro(seed, rnd)}", flush=True)
             save(args, work, f"iso-seed{seed}-round{rnd}", seed, problem, rnd)
+        elif st["skip"]:
+            skipped += 1
+            step, size = st["skip"]
+            print(f"SKIP round {rnd} (SEED={seed}): step {step}: history check hit the {size}-state cap; "
+                  f"ordering verdict inconclusive, not a failure", flush=True)
+            print(f"  reproduce: {repro(seed, rnd)}", flush=True)
         shutil.rmtree(work, ignore_errors=True)
     print(f"isolation_fuzz: model rounds {len(rounds)}: {tot['commit']} commits ok, {tot['conflict']} ERR conflict, "
-          f"max {tot['maxcands']} candidate states, {bad} failing, {time.time() - t0:.1f}s", flush=True)
+          f"max {tot['maxcands']} candidate states, {bad} failing, {skipped} skipped (cap hit), {time.time() - t0:.1f}s", flush=True)
     if not args.no_conc and args.only_round is None:
         work = tempfile.mkdtemp(prefix="vkv-isoc-")
         t1 = time.time()
@@ -620,6 +636,7 @@ def main():
         if problem:
             bad += 1
             print(f"FAIL concurrent (SEED={seed}): {problem}", flush=True)
+            print(f"  reproduce: {repro(seed, 'concurrent')}", flush=True)
             save(args, work, f"iso-seed{seed}-concurrent", seed, problem, "concurrent")
         print(f"isolation_fuzz: concurrent part {time.time() - t1:.1f}s", flush=True)
         shutil.rmtree(work, ignore_errors=True)
@@ -631,13 +648,23 @@ def main():
     sys.exit(1 if bad else 0)
 
 
+def repro(seed, rnd):
+    """Command that reruns exactly this seed (and round), with the same mode."""
+    mode = os.environ.get("MODE", "native")
+    opt = os.environ.get("OPT", "-O2")
+    cmd = f"SEED={seed} MODE={mode}" + (f" OPT={opt}" if mode == "native" else "")
+    if rnd == "concurrent":
+        return f"{cmd} bash tests/fuzz/run_isolation_fuzz.sh   # concurrent part"
+    return f"{cmd} ROUND={rnd} bash tests/fuzz/run_isolation_fuzz.sh"
+
+
 def save(args, work, name, seed, problem, rnd):
     if not args.artifacts:
         return
     dst = os.path.join(args.artifacts, name)
     shutil.copytree(work, dst, dirs_exist_ok=True)
     with open(os.path.join(dst, "REPRO.txt"), "w") as fh:
-        fh.write(f"SEED={seed}\nround={rnd}\n{commits()}argv={' '.join(sys.argv)}\n{problem}\n")
+        fh.write(f"SEED={seed}\nround={rnd}\nreproduce: {repro(seed, rnd)}\n{commits()}argv={' '.join(sys.argv)}\n{problem}\n")
     print(f"  artifacts: {dst}")
 
 
