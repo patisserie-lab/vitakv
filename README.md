@@ -514,14 +514,16 @@ required check, but it runs once on a PR that touches `tests/bench`.
 
 - The whole data set lives in memory, and a key lookup scans the keys, so
   vitakv is for small data sets and for learning, not for big ones.
-- The server polls its sockets with `net::poll_many`, which takes at most 1024
-  of them (the listener included). With 1024 clients connected at the same
-  time the server stops answering until it is restarted; 1023 work. See
-  [`ARCHITECTURE.md`](ARCHITECTURE.md) and
-  [#79](https://github.com/patisserie-lab/vitakv/issues/79).
-- `LOAD` of a file that is not valid UTF-8 stops the server instead of
-  replying `ERR corrupt file`
-  ([#80](https://github.com/patisserie-lab/vitakv/issues/80)).
+- At most 1022 clients can be connected at once, because `net::poll_many`
+  takes at most 1024 sockets (the listener and the replication link use the
+  rest). Further connections get `ERR max clients reached` and are closed;
+  existing clients keep working
+  ([#79](https://github.com/patisserie-lab/vitakv/issues/79)). A follower
+  counts as a client of its leader.
+- The server polls one ready socket per turn, round-robin, so p99 latency
+  grows with the number of busy clients (about 19 ms at 64 clients in
+  Macaron's #84 retest) until Vita's `poll_many` can return several sockets
+  ([vita#31](https://github.com/phosphorus-lab/vita/issues/31)).
 - Snapshots are not persisted.
 
 ## Project layout
