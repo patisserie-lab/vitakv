@@ -60,6 +60,13 @@ type (crash / wrong result / confusing error / slow), vita commit, minimal repro
     Env: VITAC MODE=native|run OPT ITERATIONS SEED OPS ROUND ARTIFACTS STATS.
   - `TARGET=server tests/crash/run_crash.sh`: kill -9 in the middle of a
     pipelined burst of typed writes (`tests/crash/kill9_server.py`).
+  - `tests/fuzz/run_isolation_fuzz.sh` (#35): 2..5 clients on a small key
+    space. Lock-step steps are checked exactly against the model's snapshot
+    isolation; bursts (several clients at once) are checked with a history
+    check (some interleaving must explain every reply). Then threaded
+    lost-update (exact counter), bank (every read-only snapshot keeps the
+    total) and write-skew (allowed without a guard key, never with one).
+    Prints the max wait for one reply; MAX_WAIT_MS=N makes it a failure.
   - No clock injection: TTLs are either >= 1 h (TTL/PTTL checked within
     +-120 s) or a few ms followed by a 250 ms barrier before the key is read
     again.
