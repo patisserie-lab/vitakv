@@ -88,26 +88,32 @@ def test_incr(args):
     check("incrby min ok", a.cmd("INCRBY\tm\t-9223372036854775807"), "=-9223372036854775808\n")
     check("server alive after overflows", a.cmd("PING"), "PONG\n")
 
-    # Transactions: increments are re-run at COMMIT, so both count.
+    # Transactions (snapshot isolation): concurrent INCRs of one key are a
+    # write-write conflict, so no increment is lost: the second COMMIT gets
+    # ERR conflict and the client retries.
     a.cmd("SET\tc\t10")
     a.cmd("BEGIN"); b.cmd("BEGIN")
     check("txn incr A (private)", a.cmd("INCRBY\tc\t5"), "=15\n")
     check("txn incr B (private)", b.cmd("INCRBY\tc\t100"), "=110\n")
     check("txn: others see 10", Conn(srv.port).cmd("GET\tc"), "=10\n")
-    a.cmd("COMMIT"); b.cmd("COMMIT")
-    check("txn: both increments count", a.cmd("GET\tc"), "=115\n")
+    check("txn: A commits", a.cmd("COMMIT"), "OK\n")
+    check("txn: B conflicts", b.cmd("COMMIT"), "ERR conflict\n")
+    b.cmd("BEGIN"); b.cmd("INCRBY\tc\t100")
+    check("txn: B retry commits", b.cmd("COMMIT"), "OK\n")
+    check("txn: no lost increment", a.cmd("GET\tc"), "=115\n")
     # Nested rollback drops the inner increment only.
     a.cmd("BEGIN"); a.cmd("INCR\tc"); a.cmd("BEGIN"); a.cmd("INCRBY\tc\t1000"); a.cmd("ROLLBACK")
     check("nested: private after rollback", a.cmd("GET\tc"), "=116\n")
     a.cmd("COMMIT")
     check("nested: committed", b.cmd("GET\tc"), "=116\n")
-    # An operation that fails at COMMIT: nothing applied, txn stays open.
+    # A plain write by another client to a key the transaction writes also
+    # conflicts; nothing of the transaction is applied.
     a.cmd("BEGIN"); a.cmd("INCR\tc"); a.cmd("INCR\tother")
     b.cmd("SET\tc\tnot-a-number")
-    check("commit fails", a.cmd("COMMIT"), "ERR value is not an integer\n")
-    check("commit fail: still open", a.cmd("DEPTH"), "=1\n")
-    check("commit fail: nothing applied", b.cmd("GET\tother"), "NIL\n")
-    check("rollback after failed commit", a.cmd("ROLLBACK"), "OK\n")
+    check("commit conflicts", a.cmd("COMMIT"), "ERR conflict\n")
+    check("conflict: aborted", a.cmd("DEPTH"), "=0\n")
+    check("conflict: nothing applied", b.cmd("GET\tother"), "NIL\n")
+    check("rollback after conflict", a.cmd("ROLLBACK"), "ERR no transaction\n")
     a.close(); b.close()
     srv = durability("incr", args, srv, data)
     c = Conn(srv.port)
@@ -159,21 +165,25 @@ def test_lists(args):
     check("SET replaced: type", a.cmd("TYPE\tw"), "=string\n")
     a.cmd("RPUSH\td\t1"); check("DEL a list", a.cmd("DEL\td"), "OK\n")
 
-    # Transactions: pushes are re-run at COMMIT, so both survive.
+    # Transactions: pushes to one list from two transactions conflict
+    # (first committer wins); pushes to different lists don't.
     a.cmd("RPUSH\tq\tstart")
     a.cmd("BEGIN"); b.cmd("BEGIN")
     check("txn: A push (private)", a.cmd("RPUSH\tq\tA"), "=2\n")
     check("txn: B push (private)", b.cmd("RPUSH\tq\tB"), "=2\n")
     check("txn: A sees own push", a.cmd("LRANGE\tq\t0\t-1"), "*2\n=start\n=A\n")
-    a.cmd("COMMIT"); b.cmd("COMMIT")
-    check("txn: both pushes", a.cmd("LRANGE\tq\t0\t-1"), "*3\n=start\n=A\n=B\n")
+    check("txn: A commits", a.cmd("COMMIT"), "OK\n")
+    check("txn: B conflicts", b.cmd("COMMIT"), "ERR conflict\n")
+    check("txn: only A's push", a.cmd("LRANGE\tq\t0\t-1"), "*2\n=start\n=A\n")
+    a.cmd("BEGIN"); b.cmd("BEGIN"); a.cmd("RPUSH\tq1\tx"); b.cmd("RPUSH\tq2\ty")
+    check("txn: different lists A", a.cmd("COMMIT"), "OK\n")
+    check("txn: different lists B", b.cmd("COMMIT"), "OK\n")
     a.cmd("BEGIN"); a.cmd("LPOP\tq"); a.cmd("BEGIN"); a.cmd("RPUSH\tq\tdrop"); a.cmd("ROLLBACK"); a.cmd("COMMIT")
-    check("txn: nested rollback", b.cmd("LRANGE\tq\t0\t-1"), "*2\n=A\n=B\n")
+    check("txn: nested rollback", b.cmd("LRANGE\tq\t0\t-1"), "*1\n=A\n")
     a.cmd("BEGIN"); a.cmd("RPUSH\tq\tC")
     b.cmd("SET\tq\tnow-a-string")
-    check("txn: commit onto changed type fails", a.cmd("COMMIT"), "ERR wrong type\n")
-    check("txn: still open", a.cmd("DEPTH"), "=1\n")
-    a.cmd("ROLLBACK")
+    check("txn: key changed type meanwhile: conflict", a.cmd("COMMIT"), "ERR conflict\n")
+    check("txn: aborted", a.cmd("DEPTH"), "=0\n")
     check("txn: string untouched", b.cmd("GET\tq"), "=now-a-string\n")
     # A bigger list, for the WAL and snapshot.
     for i in range(30):
@@ -223,18 +233,23 @@ def test_hashes(args):
     for cmd in ["GET\th", "LPUSH\th\tx", "LRANGE\th\t0\t-1", "INCR\th"]:
         check(f"wrong type: {cmd.split(chr(9))[0]} on hash", a.cmd(cmd), "ERR wrong type\n")
 
-    # Transactions: HSETs of different fields from two txns both survive.
+    # Transactions: conflicts are per key, so HSETs of different fields of
+    # one hash from two transactions conflict too (first committer wins).
     a.cmd("BEGIN"); b.cmd("BEGIN")
     a.cmd("HSET\tu\tfa\t1"); b.cmd("HSET\tu\tfb\t2")
     check("txn: A private", a.cmd("HGETALL\tu"), "*2\n=fa\n=1\n")
-    a.cmd("COMMIT"); b.cmd("COMMIT")
-    check("txn: both fields", a.cmd("HGETALL\tu"), "*4\n=fa\n=1\n=fb\n=2\n")
+    check("txn: A commits", a.cmd("COMMIT"), "OK\n")
+    check("txn: B conflicts (same key)", b.cmd("COMMIT"), "ERR conflict\n")
+    b.cmd("BEGIN"); b.cmd("HSET\tu\tfb\t2")
+    check("txn: B retry", b.cmd("COMMIT"), "OK\n")
+    check("txn: both fields after retry", a.cmd("HGETALL\tu"), "*4\n=fa\n=1\n=fb\n=2\n")
     a.cmd("BEGIN"); b.cmd("BEGIN")
     a.cmd("HSET\tu\tfa\tA"); b.cmd("HSET\tu\tfa\tB")
-    b.cmd("COMMIT"); a.cmd("COMMIT")
-    check("txn: same field, last committer wins", b.cmd("HGET\tu\tfa"), "=A\n")
+    b.cmd("COMMIT")
+    check("txn: same field, second conflicts", a.cmd("COMMIT"), "ERR conflict\n")
+    check("txn: first committer's value", b.cmd("HGET\tu\tfa"), "=B\n")
     a.cmd("BEGIN"); a.cmd("HDEL\tu\tfb"); a.cmd("BEGIN"); a.cmd("HSET\tu\tfc\t3"); a.cmd("ROLLBACK"); a.cmd("COMMIT")
-    check("txn: nested rollback", b.cmd("HGETALL\tu"), "*2\n=fa\n=A\n")
+    check("txn: nested rollback", b.cmd("HGETALL\tu"), "*2\n=fa\n=B\n")
     for i in range(25):
         a.cmd(f"HSET\tbig\tf{i}\tv{i}\tg{i}\tw{i}")
     a.cmd("HDEL\tbig\tf3")
@@ -278,15 +293,17 @@ def test_sets(args):
     for cmd in ["GET\tz", "RPUSH\tz\tx", "HGET\tz\tx", "INCR\tz"]:
         check(f"wrong type: {cmd.split(chr(9))[0]} on set", a.cmd(cmd), "ERR wrong type\n")
 
-    # Transactions: SADDs from two txns both survive; SREM re-runs too.
+    # Transactions: SADDs to one set from two transactions conflict.
     a.cmd("BEGIN"); b.cmd("BEGIN")
     a.cmd("SADD\tt\tA"); b.cmd("SADD\tt\tB")
-    a.cmd("COMMIT"); b.cmd("COMMIT")
-    check("txn: both members", a.cmd("SMEMBERS\tt"), "*2\n=A\n=B\n")
+    check("txn: A commits", a.cmd("COMMIT"), "OK\n")
+    check("txn: B conflicts", b.cmd("COMMIT"), "ERR conflict\n")
+    b.cmd("SADD\tt\tB")
+    check("txn: members", a.cmd("SMEMBERS\tt"), "*2\n=A\n=B\n")
     a.cmd("BEGIN"); a.cmd("SREM\tt\tA"); a.cmd("BEGIN"); a.cmd("SADD\tt\tC"); a.cmd("ROLLBACK")
     b.cmd("SADD\tt\tD")
-    a.cmd("COMMIT")
-    check("txn: nested rollback + other commit kept", b.cmd("SMEMBERS\tt"), "*2\n=B\n=D\n")
+    check("txn: other client's write conflicts", a.cmd("COMMIT"), "ERR conflict\n")
+    check("txn: nothing of A applied", b.cmd("SMEMBERS\tt"), "*3\n=A\n=B\n=D\n")
     for i in range(40):
         a.cmd(f"SADD\tbig\tm{i}\tm{i + 1}")
     a.cmd("SREM\tbig\tm7")
@@ -362,7 +379,7 @@ def test_ttl(args):
     a.cmd("BEGIN"); a.cmd("PERSIST\ttx"); a.cmd("BEGIN"); a.cmd("EXPIRE\ttx\t1"); a.cmd("ROLLBACK"); a.cmd("COMMIT")
     check("txn: nested rollback", b.cmd("TTL\ttx"), "=-1\n")
     a.cmd("BEGIN"); a.cmd("EXPIRE\ttx\t70"); b.cmd("DEL\ttx")
-    check("txn: expire on deleted key commits", a.cmd("COMMIT"), "OK\n")
+    check("txn: expire on a key deleted meanwhile conflicts", a.cmd("COMMIT"), "ERR conflict\n")
     check("txn: key stays deleted", b.cmd("TYPE\ttx"), "=none\n")
 
     # Durability: deadlines are absolute, so they survive a restart unchanged

@@ -4,7 +4,7 @@
 // outside a transaction runs its operation on the committed store; inside
 // one, on the private view, and the line is appended to the write-set. The
 // outermost COMMIT runs the write-set again, in order, on the store as it
-// is then, so e.g. two transactions that each INCR a key both count.
+// is then (only when no key it writes changed since BEGIN, see proto.vita).
 //
 // Operations: SET k v (tabs allowed in v; drops any expiry) | DEL k (no-op
 // when absent) | CLEAR | PUT k kind exp value (a whole entry, persist v2

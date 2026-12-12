@@ -194,18 +194,18 @@ from one thread with `net::poll_many` and non-blocking reads and writes.
 With `--data` it replays the WAL at startup and logs every committed write
 before sending `OK`.
 
-Transactions belong to one connection. Inside one, reads see the store as of
-the outermost `BEGIN` plus the transaction's own writes, and other clients
-don't see its uncommitted writes. The transaction records its writes as an
-ordered write-set; the outermost `COMMIT` applies that write-set onto the
-*current* committed store (and, with `--data`, logs it as one WAL record
-before replying `OK`), so overlapping transactions never lose each other's
-commits. If two write the same key, the last to commit wins. A nested
-`ROLLBACK` drops only the writes since its `BEGIN`. Until M4 there is no
-snapshot isolation or conflict detection: a transaction doesn't see other
-clients' commits made after its `BEGIN`.
-`SNAPSHOT` inside a transaction is refused (`ERR snapshot in transaction`):
-snapshots are server-wide and never contain uncommitted writes.
+Transactions belong to one connection and have snapshot isolation (M4):
+the outermost `BEGIN` takes a snapshot of the committed store, reads see it
+plus the transaction's own writes, and other clients' later commits stay
+invisible. Writes are recorded as an ordered write-set. The outermost
+`COMMIT` replies `ERR conflict` and aborts the transaction if another
+commit changed any key it wrote since its `BEGIN` (first committer wins);
+otherwise it applies the write-set and, with `--data`, logs it as one WAL
+record before replying `OK`. Reads aren't tracked, so write skew is
+possible (PROTOCOL.md explains the guard-key fix). `SNAPSHOT` inside a
+transaction captures the committed state the transaction reads from.
+`tests/server/isolation_test.py` checks dirty reads, non-repeatable reads,
+phantoms, lost updates and write skew with overlapping clients.
 
 ### Data types (M3)
 
@@ -224,10 +224,9 @@ type replies `ERR wrong type`.
 Expiry is lazy (every request first drops expired keys) plus a sweep about
 once a second; deadlines are absolute, so they hold across restarts.
 Every write is logged as the key's resulting entry (type, contents and
-absolute expiry time), so replaying the WAL never depends on the clock. In a
-transaction, write commands are re-run at the outermost `COMMIT` on the
-current store, so read-modify-write commands like `INCR` from two
-transactions both count. `COMPACT` and `SAVE` keep types and expiry (file
+absolute expiry time), so replaying the WAL never depends on the clock. Two
+transactions that write the same key conflict (`ERR conflict` for the
+second to commit). `COMPACT` and `SAVE` keep types and expiry (file
 format v2 in `src/persist.vita`; plain-string stores still use v1).
 
 ## Project layout

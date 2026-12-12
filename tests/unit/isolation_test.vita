@@ -1,0 +1,44 @@
+// Unit tests for proto.vita's conflict bookkeeping (note_commit via
+// writes, prune). Run by tests/unit/run_unit_tests.sh.
+#stdlib::io;
+#stdlib::process;
+#stdlib::string;
+#proto;
+#store;
+#wal;
+
+@struct T { fails: i32 }
+
+fn check(t: T, name: str, got: str, want: str) -> T {
+    got == want ? { io::writeln(str::format("ok   {}", name)); }! {
+        io::writeln(str::format("FAIL {}\n  got:  {}\n  want: {}", name, got, want));
+        t.fails += 1;
+    };
+    t
+}
+
+fn main() {
+    $t = T { fails = 0 };
+    $sh = proto::Shared::new(store::Store::empty(), wal::Wal::off(), "");
+    $c = proto::Conn::new(sh);
+    $o = proto::exec(c, sh, "SET\ta\t1", 1usize);
+    sh = o.shared; c = o.conn;
+    o = proto::exec(c, sh, "SET\tb\t1", 1usize);
+    sh = o.shared; c = o.conn;
+    o = proto::exec(c, sh, "SET\ta\t2", 1usize);
+    sh = o.shared; c = o.conn;
+    t = check(t, "one entry per key", str::format("{}", proto::mod_count(sh)), "2");
+    t = check(t, "prune keeps newer than oldest", str::format("{}", proto::mod_count(proto::prune(sh, 2i64, true))), "1");
+    t = check(t, "prune keeps all after oldest", str::format("{}", proto::mod_count(proto::prune(sh, 0i64, true))), "2");
+    t = check(t, "prune with no open txn", str::format("{}", proto::mod_count(proto::prune(sh, 0i64, false))), "0");
+    o = proto::exec(c, sh, "BEGIN", 1usize);
+    t = check(t, "begin takes the commit counter", str::format("{}", proto::begin_of(o.conn)), "3");
+    t = check(t, "in txn", str::format("{}", proto::in_txn(o.conn)), "true");
+    o = proto::exec(o.conn, o.shared, "SET\tq\t1", 1usize);
+    $other = proto::exec(proto::Conn::new(o.shared), o.shared, "SET\tq\t2", 1usize);
+    o = proto::exec(o.conn, other.shared, "COMMIT", 1usize);
+    t = check(t, "conflict", o.reply, "ERR conflict\n");
+    t = check(t, "aborted", str::format("{}", proto::in_txn(o.conn)), "false");
+    io::writeln(str::format("{} failures", t.fails));
+    ? t.fails > 0 { process::exit(1); }
+}
