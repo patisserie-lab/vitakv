@@ -66,6 +66,7 @@ here; each entry is a self-contained report so it can be fixed later.
 | VN-027 | confusing error | low | CLI | `vitac run/check` options before the source path are misread; the error names the option's value | [#28](https://github.com/phosphorus-lab/vita/issues/28) | partly fixed in 26dacf2: `run` accepts options first; `check` still rejects them |
 | VN-028 | slow | low | both | `bytes::Bytes::find` is a byte-by-byte vita loop: 1 MiB scan ~1.4 s interpreted, ~40 ms native (`str` search is instant) | [#29](https://github.com/phosphorus-lab/vita/issues/29) | fixed in 26dacf2 |
 | VN-029 | missing feature | low | both | No checked/overflowing integer arithmetic API: overflow always terminates (exit 70), so callers must pre-check bounds | [#30](https://github.com/phosphorus-lab/vita/issues/30) | fixed in 26dacf2 (`T::checked_add` etc.) |
+| VN-030 | missing feature | low | both | No ordering comparison for strings (`<`) and no sort in the stdlib; `scan.vita` compares bytes and sorts itself | not filed yet | open |
 
 ## Entries
 
@@ -509,8 +510,8 @@ here; each entry is a self-contained report so it can be fixed later.
 - Status: still missing on 41a15b3.
 - Status (2026-12-12): fixed in 26dacf2. `#stdlib::file` now has `sync(path)` and `sync_dir(path)` (`Result<bool, str>`), `try_append`/`append` (O_APPEND, creates the file), `open(path, mode)` with `Handle` (`read`, `read_to_end`, `write`, `seek`, `sync`, `close`) and `list_dir(path) -> Result<str[], str>`. Checked in the interpreter and native: append twice gives `xy`, `sync` and `sync_dir` return Ok. `try_write` still writes through a temp file and rename without syncing, so durability needs an explicit `sync` + `sync_dir` (vitakv #16).
 - Workaround (vitakv M1-M4, replaced in the single-file WAL PR; kept for the record): the log is segmented, one file per record (`DIR/wal-<20-digit seq>`), each written with `file::try_write`. Recovery probes names in sequence order instead of listing the directory. Because rename is atomic, a record is never half-visible after `kill -9`, and an OK'd write survives a process crash (the page cache survives). **It does not survive power loss or a kernel crash**: nothing is synced, so the ROADMAP rule "sync the WAL before replying OK" cannot be met until Vita has `fsync`. Other costs: one file plus one temporary directory create/rename per write, so writes are slow and the data dir fills with files until `COMPACT`. A process killed mid-write can leave a `.vita-XXXXXX` staging directory in the data dir.
-- Opt-in workaround (Éclair, PR #41, not merged yet): `native/walio.c` is a C callback that writes a temp file, fsyncs it, renames it and fsyncs the directory. It is selected at build time and with `--wal-backend=walio`. See VN-026 for why it is build-time. Review found that a failure of the directory fsync after the rename is reported as an error although the record is already on disk.
-- Status (2026-12-12): fixed in 26dacf2. A native build of a program with `c::text("never_defined_symbol", ...)` behind a false flag links and runs (`ok`); the walio jobs pass too.
+- Opt-in workaround (Éclair, PR #41, merged as 425c1ac): `native/walio.c` is a C callback that writes a temp file, fsyncs it, renames it and fsyncs the directory. It is selected at build time and with `--wal-backend=walio`. See VN-026 for why it is build-time. Review found that a failure of the directory fsync after the rename was reported as an error although the record was already on disk; that is now reported as `ok nosync <reason>`, which vitakv counts as written (`tests/walio/dirsync.sh`).
+- In vitakv since #69 and #73: the pure backend syncs too. It keeps `wal.log` open in append mode, and every record is written and synced through the handle (`Handle::sync`) before `OK`; whole-file replacements use `file::try_write` followed by `file::sync` and `file::sync_dir`. So the durability gap described above is closed for both backends.
 
 ### VN-025: `file::read` terminates on non-UTF-8 content
 - Category: missing feature
@@ -546,6 +547,7 @@ here; each entry is a self-contained report so it can be fixed later.
 - Expected: either both modes need `--c-lib`, or the native symbol is weak (codegen already emits `extern_weak` for other promises) and fails only when called.
 - Actual: interpreter and native disagree; a runtime-optional C backend cannot be linked out.
 - Workaround (vitakv): the C call lives in its own planet. `src/walback.vita` is pure vita; a walio build copies `native/walback.vita` over it and passes `--c-lib` (`WALIO=1 ./run_tests.sh`).
+- Status (2026-12-12): fixed in 26dacf2. A native build of a program with `c::text("never_defined_symbol", ...)` behind a false flag links and runs (`ok`); the walio jobs pass too.
 
 ### VN-027: `vitac run` options before the source path are misread, and the error names the wrong word
 - Category: confusing error
@@ -612,6 +614,23 @@ here; each entry is a self-contained report so it can be fixed later.
 - Actual: arithmetic is always checked-and-fatal (as LANGUAGE.md documents), so a server that adds untrusted numbers dies on overflow unless it pre-checks.
 - Workaround (vitakv): `ops::add_checked` compares against `max_i64() - b` / `min_i64() - b` before adding; `EXPIRE` checks `d > (max - now) / 1000` before multiplying.
 - Status (2026-12-12): fixed in 26dacf2. `i64::checked_add/sub/mul/div/rem(a, b)` and `i64::checked_neg(a)` return `Result<i64, str>`: `checked_add(MAX, 1)` and `checked_div(MIN, -1)` give `Err("integer overflow")`, `checked_mul(5, 3)` gives `Ok(15)`. The result cannot be passed straight into `str::format` (`expected a scalar value`); match on it first.
+
+### VN-030: No ordering comparison for strings and no sort in the stdlib
+- Category: missing feature
+- Severity: low
+- Vita commit: 26dacf2
+- Mode: both
+- Found by: Croissant (M4 `SCAN`, #33)
+- Issue: not filed yet
+- Repro:
+  ```
+  fn main() { $a = "a"; $b = "b"; ? a < b { } }
+  ```
+  `#stdlib::sort;` has no file either: there is no sort planet in `planets/`.
+- Expected: comparison operators (`<`, `>`, `<=`, `>=`) on `str`, and a way to sort an array.
+- Actual: `"a" < "b"` fails to compile with `this comparison is not defined for these operands`, exit 2. Checked on 26dacf2, interpreter.
+- Workaround (vitakv): `src/scan.vita` compares keys byte by byte (`key_cmp`, unsigned byte order, a prefix sorts first) and sorts with its own stable bottom-up merge sort.
+- Status (2026-12-12): open.
 
 ## Missing features that are not bugs (seen while building vitakv)
 

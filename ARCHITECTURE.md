@@ -683,22 +683,23 @@ through the server.
 
 ## Limits and known gaps
 
-These describe what the code does today (`cbf370c`). Some are bugs and will go
+These describe what the code does today (`ded454c`). Some are bugs and will go
 away; update this section when they do.
 
 - **At most 1023 clients.** `net::poll_many` accepts 1..1024 entries, and the
   server passes the listener plus every client. With 1024 clients the call
   returns an error, the loop ignores it and never serves a socket again, even
   after clients disconnect, until the server is restarted. Checked by opening
-  connections: 1023 clients get replies, the 1024th and later do not.
+  connections: 1023 clients get replies, the 1024th and later do not. Tracked in
+  [#79](https://github.com/patisserie-lab/vitakv/issues/79).
 - **`LOAD` of a file that is not valid UTF-8 stops the server.** `persist::load`
   uses `file::read`, which terminates the program (VN-025). `try_read` and
   `read_bytes` exist since `26dacf2` (the WAL uses them) but `LOAD` does not yet.
-  [`PROTOCOL.md`](PROTOCOL.md) says `ERR corrupt file`. The same holds for the stdin CLI.
+  [`PROTOCOL.md`](PROTOCOL.md) says `ERR corrupt file`. The same holds for the stdin CLI. Tracked in
+  [#80](https://github.com/patisserie-lab/vitakv/issues/80).
 - **`INFO` reports `vita_ref` `41a15b3`**, a string written into `proto.vita`, not
   the value in `VITA_REF`.
-- `INFO` `sync` is `always` with `--data` and `off` without it. The `interval` mode
-  mentioned in PROTOCOL.md does not exist.
+- `INFO` `sync` is `always` with `--data` and `off` without it.
 - Whole-store design: all data in memory, linear key lookup, a whole-container
   log record per write, a full sort per `SCAN` page, and the whole log is read
   into memory at startup. Nothing stops two servers from opening the same
