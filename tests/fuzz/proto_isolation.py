@@ -22,6 +22,8 @@ overlap a lot:
     every type, long EXPIRE/PERSIST, SCAN/KEYS/COUNT phantoms, RESTORE/LOAD
     (whole-store conflicts) and, in some rounds, a key that expires (400 ms)
     while another client's transaction that read it is open (#72).
+If the history check reaches its 2048-state cap, the round is reported as
+SKIP (inconclusive, not a failure) with the seed and a reproduce command.
 At the end the store is compared with the model, the server is killed with
 -9, and the recovered store must equal the model's committed state.
 
