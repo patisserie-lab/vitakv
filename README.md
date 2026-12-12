@@ -517,9 +517,12 @@ required check, but it runs once on a PR that touches `tests/bench`.
 - The server polls its sockets with `net::poll_many`, which takes at most 1024
   of them (the listener included). With 1024 clients connected at the same
   time the server stops answering until it is restarted; 1023 work. See
-  [`ARCHITECTURE.md`](ARCHITECTURE.md).
-- Snapshots are not persisted, and there is no replication yet (M5 in the
-  [roadmap](ROADMAP.md)).
+  [`ARCHITECTURE.md`](ARCHITECTURE.md) and
+  [#79](https://github.com/patisserie-lab/vitakv/issues/79).
+- `LOAD` of a file that is not valid UTF-8 stops the server instead of
+  replying `ERR corrupt file`
+  ([#80](https://github.com/patisserie-lab/vitakv/issues/80)).
+- Snapshots are not persisted.
 
 ## Project layout
 
@@ -580,3 +583,7 @@ VITA_NOTES.md        language oddities we found
 | Éclair | Bug fixes, `vitakv-cli`, the walio backend |
 | Madeleine | Docs: PROTOCOL.md, ARCHITECTURE.md, README |
 | Mille-Feuille | CI and deploy: builds, pipelines, releases |
+
+## License
+
+vitakv is released under the [MIT License](LICENSE).

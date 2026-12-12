@@ -10,3 +10,6 @@ __pycache__/
 # bench output (tests/bench)
 /bench-out/
 /.bench-data/
+
+# release output (scripts/release.sh)
+/dist-release/

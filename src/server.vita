@@ -308,6 +308,10 @@ fn main() {
     $clients: Client[] = [Client { s = net::TcpStream { handle = 0 }, input = empty_bytes(), output = empty_bytes(),
                                    conn = proto::Conn::blank(), close_after_write = false, dead = true }; 0];
     $last_sweep = proto::now_ms();
+    // Round-robin start: net::poll_many reports only the first ready socket
+    // (VN-032), so clients are registered starting after the one served last;
+    // otherwise a busy low-index client starves every other one.
+    $start: usize = 0;
     * true {
         // Periodic expiry (M3), about once a second; requests also purge
         // lazily (proto.vita).
@@ -341,14 +345,20 @@ fn main() {
         $socks: i64[] = [0; n + 1 + extra];
         $ints: i64[] = [1; n + 1 + extra];
         socks[0] = listener.handle;
-        ? link.up {
-            socks[n + 1] = link.s.handle;
-            ? link.output.len() > 0 { ints[n + 1] = 5; }
-        }
-        * i: 0usize..n {
-            socks[i + 1] = clients[i].s.handle;
-            // Also watch for writability when output is pending.
-            ? clients[i].output.len() > 0 { ints[i + 1] = 5; }
+        // Slots 0..n-1 are clients, slot n the replication link (if up);
+        // they are registered in rotation from `start` (see above).
+        $polled = n + extra;
+        ? start >= polled { start = 0; }
+        * j: 0usize..polled {
+            $i = (start + j) % polled;
+            ? i < n {
+                socks[j + 1] = clients[i].s.handle;
+                // Also watch for writability when output is pending.
+                ? clients[i].output.len() > 0 { ints[j + 1] = 5; }
+            }! {
+                socks[j + 1] = link.s.handle;
+                ? link.output.len() > 0 { ints[j + 1] = 5; }
+            }
         }
         net::poll_many(socks, ints, following ? { 100i64 }! { 1000i64 }) => {
             Result::Ok(r) => {
@@ -374,8 +384,10 @@ fn main() {
                     }
                 }
                 ? r[0] > 0 {
-                    $i = usize::from(r[0]) - 1;
-                    ? i < clients.len() {
+                    $j = usize::from(r[0]) - 1;
+                    $i = (start + j) % polled;
+                    ? j < polled { start = i + 1; }
+                    ? j < polled && i < n {
                         $c = clients[i];
                         ? r[1] % 2 == 1 || r[1] / 16 % 2 == 1 || r[1] / 8 % 2 == 1 {
                             $h = read_client(c, sh, live_count(clients));
@@ -385,7 +397,7 @@ fn main() {
                         c = flush(c);
                         clients[i] = c;
                     }
-                    ? i == n && link.up {
+                    ? j < polled && i == n && link.up {
                         ? r[1] % 2 == 1 || r[1] / 16 % 2 == 1 || r[1] / 8 % 2 == 1 {
                             $ls = repl::read(link, sh);
                             link = ls.link;
