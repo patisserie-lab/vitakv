@@ -113,11 +113,8 @@ Elements, fields and members are single request fields, so unlike a `SET`
 value they cannot contain a TAB.
 
 Inside a transaction, a write command replies from the transaction's own
-view. The outermost `COMMIT` runs the transaction's write commands again,
-in order, on the database as it is at commit time, so e.g. two
-transactions that each `INCR` a key both count. If one of them fails then
-(for example the key now holds another type), `COMMIT` replies with that
-error, nothing is applied, and the transaction stays open.
+view. Two transactions that both write a key (for example both `INCR` it)
+conflict, and the second `COMMIT` gets `ERR conflict` (see Transactions).
 
 ### Integers
 
@@ -199,7 +196,7 @@ restored by any other.
 
 | Command | Reply | Errors |
 |---|---|---|
-| `SNAPSHOT` | `=id` (1, 2, 3, ...) | `ERR snapshot in transaction` |
+| `SNAPSHOT` | `=id` (1, 2, 3, ...). Inside a transaction it captures the committed state the transaction reads from (as of its `BEGIN`), never the transaction's own writes. | |
 | `SGET id key` | `=value` or `NIL` | `ERR bad snapshot id`, `ERR no such snapshot` |
 | `RESTORE id` | `OK` | `ERR bad snapshot id`, `ERR no such snapshot` |
 
@@ -208,27 +205,38 @@ restored by any other.
 Transactions belong to one connection. Other clients never see another
 connection's open transaction.
 
-A transaction records its write commands (including the store replacement of
-`RESTORE`/`LOAD`) in order. Inside it, reads see the store as of the outermost
-`BEGIN` plus the transaction's own writes. The outermost `COMMIT` applies
-those writes, in order, onto the store as it is **at commit time**, so a
-commit never undoes another connection's commit. If two transactions write the
-same key, the one that commits last wins. `RESTORE` and `LOAD` inside a
-transaction replace the whole store when it commits, so they also drop keys
-that other clients committed after its `BEGIN`. A nested `ROLLBACK` discards only
-the writes made since its `BEGIN`; a nested `COMMIT` keeps them in the
-enclosing transaction. A client that disconnects rolls back all open
-transactions. `SNAPSHOT` is refused inside a transaction, because snapshot ids
-are server-wide and would let other clients read uncommitted writes.
+Transactions have **snapshot isolation**. The outermost `BEGIN` takes a
+snapshot of the committed database. Until the transaction ends, its reads
+(`GET`, `KEYS`, `SCAN`, `TYPE`, ...) see that snapshot plus the
+transaction's own writes; commits by other clients after its `BEGIN` stay
+invisible, so reads are repeatable and there are no dirty reads or
+phantoms.
 
-Not yet: a transaction does not see other clients' commits made after its
-`BEGIN`, and there is no conflict detection. Snapshot isolation and
-`ERR conflict` arrive in M4.
+The outermost `COMMIT` checks for **write-write conflicts**: if any key the
+transaction wrote was changed by another commit after its `BEGIN` (a plain
+write outside a transaction counts as a commit), `COMMIT` replies
+`ERR conflict` and the whole transaction is aborted, nested levels
+included; the client can retry it. The first committer wins, so no update is
+lost. Conflicts are per key: writes to different fields of one hash, or
+members of one set, conflict. `DEL`, `EXPIRE` and `PERSIST` are writes.
+`RESTORE` and `LOAD` replace the whole store, so inside a transaction they
+conflict with any commit after its `BEGIN`, and outside one they conflict
+with every open transaction that writes.
+
+Reads are not tracked, so **write skew** is possible: two transactions that
+each read both of keys `a` and `b` and then write one of them can both
+commit. To prevent it, also write a key both transactions read (for
+example `INCR` a guard key); then the second `COMMIT` gets `ERR conflict`.
+
+A nested `ROLLBACK` discards only the writes made since its `BEGIN`; a
+nested `COMMIT` keeps them in the enclosing transaction and does not check
+for conflicts. A client that disconnects rolls back all open transactions.
+A read-only transaction always commits.
 
 | Command | Reply | Errors |
 |---|---|---|
 | `BEGIN` | `OK`. Transactions can nest. | |
-| `COMMIT` | `OK` | `ERR no transaction`; `ERR cannot write log` (with `--data`; the transaction stays open); or the error of a write that fails at commit time (see above; nothing is applied and the transaction stays open) |
+| `COMMIT` | `OK` | `ERR no transaction`; `ERR conflict` (the transaction is aborted); `ERR cannot write log` (with `--data`; the transaction stays open) |
 | `ROLLBACK` | `OK` | `ERR no transaction` |
 | `DEPTH` | `=N`, open transactions on this connection | |
 
