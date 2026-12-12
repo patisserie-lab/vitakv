@@ -487,6 +487,29 @@ A nightly job (`.github/workflows/nightly-kill9.yml`) runs a longer `kill -9`
 test at 02:00 (Asia/Bangkok): 2000 rounds at native `-O2`, 1000 at `-O0` and
 100 in the interpreter. The fuzzer is not in CI yet.
 
+### Benchmark
+
+`tests/bench/run_bench.sh` measures the throughput and the p50/p99 latency of
+`vitakv-server` for 1, 4, 16 and 64 clients. Each client has its own
+connection, sends one request and waits for the reply (no pipelining); the mix
+is 50% `SET` and 50% `GET` over 1000 keys with 32-byte values. The server runs
+with `--data` on a real disk, because every write fsyncs.
+
+| Env | Default | Meaning |
+|---|---|---|
+| `VITAC` | `vitac` on `PATH` | The Vita compiler/interpreter |
+| `MODE` | `native` | `native` or `run` (interpreter) |
+| `BACKEND` | `pure` | `pure` or `walio` (native only) |
+| `OPT` | `-O2` | Native optimization level |
+| `CLIENTS` | `1 4 16 64` | Client counts to try, one run each |
+| `DURATION` | `10` (`5` with `MODE=run`) | Seconds per client count |
+| `OUT` | `bench-out` in the repo | Where `bench.json` and `bench.md` go |
+| `DATA_BASE` | `.bench-data` in the repo | Where the temporary data dirs go |
+
+A nightly job (`.github/workflows/nightly-bench.yml`) runs it at 02:30
+(Asia/Bangkok) for native pure, native walio and the interpreter. It is not a
+required check, but it runs once on a PR that touches `tests/bench`.
+
 ## Known limits
 
 - The whole data set lives in memory, and a key lookup scans the keys, so
@@ -523,8 +546,9 @@ tests/unit/          unit tests in Vita
 tests/crash/         kill -9 crash harness
 tests/walio/         walio and sync-failure tests (C shims for LD_PRELOAD)
 tests/fuzz/          random testing against a Python model
+tests/bench/         throughput and latency benchmark
 tests/known_bugs/    cases for known bugs (not run)
-.github/workflows/   CI and the nightly kill -9 run
+.github/workflows/   CI, the nightly kill -9 run and the nightly benchmark
 run_tests.sh         runs every case in both modes
 PROTOCOL.md          wire protocol (source of truth)
 ARCHITECTURE.md      how vitakv works inside
