@@ -9,15 +9,24 @@
 #   OPS=3000 MAX_DELAY=0.01|0.4   burst size and max seconds before the kill
 #   WALIO=1               use the walio backend (native/walio.c, --wal-backend=walio, VN-024)
 #   ARTIFACTS=DIR         on failure, copy the data dir, burst, SEED and commit here
+#   TARGET=cli|server     cli (default): stdin vitakv, strings only (kill9.py);
+#                         server: vitakv-server over TCP with every M3 type
+#                         and long TTLs (kill9_server.py, #31; OPS=1500,
+#                         MAX_DELAY 0.05 native / 0.5 interpreter)
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 VITAC="${VITAC:-$(command -v vitac || echo vitac)}"
 MODE="${MODE:-native}"; OPT="${OPT:--O2}"
-ITERATIONS="${ITERATIONS:-100}"; SEED="${SEED:-$RANDOM$RANDOM}"
+ITERATIONS="${ITERATIONS:-100}"; SEED="${SEED:-$RANDOM$RANDOM}"; TARGET="${TARGET:-cli}"
 # The interpreter needs ~0.1s to start, so it gets a longer window.
-OPS="${OPS:-3000}"
-if [ "$MODE" = run ]; then MAX_DELAY="${MAX_DELAY:-0.4}"; else MAX_DELAY="${MAX_DELAY:-0.01}"; fi
-echo "run_crash: MODE=$MODE WALIO=${WALIO:-0} OPT=$OPT MAX_DELAY=$MAX_DELAY ITERATIONS=$ITERATIONS SEED=$SEED"
+if [ "$TARGET" = server ]; then
+  OPS="${OPS:-1500}"
+  if [ "$MODE" = run ]; then MAX_DELAY="${MAX_DELAY:-0.5}"; else MAX_DELAY="${MAX_DELAY:-0.05}"; fi
+else
+  OPS="${OPS:-3000}"
+  if [ "$MODE" = run ]; then MAX_DELAY="${MAX_DELAY:-0.4}"; else MAX_DELAY="${MAX_DELAY:-0.01}"; fi
+fi
+echo "run_crash: TARGET=$TARGET MODE=$MODE WALIO=${WALIO:-0} OPT=$OPT MAX_DELAY=$MAX_DELAY ITERATIONS=$ITERATIONS SEED=$SEED"
 common=(--rounds "$ITERATIONS" --seed "$SEED" --ops "$OPS" --max-delay "$MAX_DELAY")
 [ -n "${ARTIFACTS:-}" ] && common+=(--artifacts "$ARTIFACTS")
 SRC="$ROOT/src"; TMP="$(mktemp -d)"; clib=(); extra=""
@@ -28,6 +37,19 @@ if [ "${WALIO:-0}" = 1 ]; then
   cp -r "$ROOT/src" "$TMP/src" && cp "$ROOT/native/walback.vita" "$TMP/src/walback.vita"
   SRC="$TMP/src"; clib=(--c-lib "$TMP/libwalio.so"); extra=" --wal-backend=walio"
   echo "run_crash: wal backend walio"
+fi
+if [ "$TARGET" = server ]; then
+  case "$MODE" in
+    run) server="$VITAC run $SRC/server.vita ${clib[*]:-} --$extra" ;;
+    native)
+      "$VITAC" $OPT "${clib[@]}" "$SRC/server.vita" -o "$TMP/vitakv-server" || { echo "run_crash: build failed"; exit 2; }
+      server="$TMP/vitakv-server$extra" ;;
+    *) echo "run_crash: MODE must be native or run"; exit 2 ;;
+  esac
+  python3 "$ROOT/tests/crash/kill9_server.py" --server "$server" "${common[@]}"
+  rc=$?
+  [ $rc -ne 0 ] && echo "run_crash: FAIL, rerun with TARGET=server SEED=$SEED MODE=$MODE WALIO=${WALIO:-0} OPT=$OPT ITERATIONS=$ITERATIONS"
+  exit $rc
 fi
 case "$MODE" in
   run)
