@@ -2,7 +2,7 @@
 # Protocol and concurrency fuzz of vitakv-server (#23): concurrent model
 # streams with random framing, malformed lines, garbage + WAL replay,
 # disconnects, many connections, a long pipeline. Exit 0 when nothing failed
-# (known issues are reported as XFAIL and don't fail the run).
+# Exit 0 when nothing failed.
 #
 #   VITAC=/path/to/vitac  (default: vitac on PATH)
 #   MODE=native|run       (default native; run = interpreter, `vitac run`)
@@ -10,8 +10,10 @@
 #   ITERATIONS=3          rounds of the concurrent streams and of the garbage part
 #   SEED=<int>            default: random; always printed, failures reproduce with it
 #   CLIENTS=6 OPS=300     concurrent streams per round, commands per stream
-#   MANY=200              connections opened at once (>= 1000 hits the known
-#                         poll_many limit: reported as XFAIL, then the run stops)
+#   MANY=200              connections opened at once. Above 1022 (e.g. 1100)
+#                         the max-clients limit (#79) is checked: the first
+#                         1022 are served, later ones get ERR max clients
+#                         reached and are closed. Needs ulimit -n above MANY.
 #   GARBAGE=300           random garbage lines per round
 #   MAX_WAIT_MS=0         fail if one reply took longer (server fairness; 0 = report only)
 #   ARTIFACTS=DIR         on failure, copy the data dirs, server log and REPRO.txt here
