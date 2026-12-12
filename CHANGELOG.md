@@ -22,10 +22,22 @@ and this project uses [Semantic Versioning](https://semver.org/).
     and exits 1, in plain stdin mode too.
   - An empty value prints as an empty line again.
 
+- `--help` (`-h`) and `--version` for `vitakv`, `vitakv-server` and
+  `vitakv-cli` (#100). Both print to stdout and exit 0. `--version` prints
+  `<program> 2.0.0-rc.2 (vita 26dacf2)`; `--help` prints the usage line, the
+  version line and a pointer to the docs. Other unknown options still exit 2.
+- The version lives in `src/version.vita` (`number()`). The release smoke
+  test checks `--version` and `--help` of all four packaged binaries, and
+  requires a release tag to be exactly `v` plus that version, `-rc.N`
+  included (#100).
+
 ### Changed
 
 - The protocol fuzzer checks the 1022-client limit (#79) instead of marking it
   as a known failure (#97).
+- `INFO` `version` now reports the full release version from
+  `src/version.vita`, including `-rc.N` (`2.0.0-rc.2` now; it was `2.0.0`)
+  (#100).
 
 ### Documentation
 
