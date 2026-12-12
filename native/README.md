@@ -42,5 +42,6 @@ Replies: `err` means the file was not changed. If the rename worked but the
 directory fsync failed, walio replies `ok nosync <reason>`: the record is
 there (and will be replayed), so vitakv counts it as written and prints a
 warning on stderr. `tests/walio/dirsync.sh` checks this with an `LD_PRELOAD`
-shim that makes directory fsync fail. `COMPACT` removes stale
-`*.walio-tmp` files left by a crash before the rename.
+shim that makes directory fsync fail. Startup (`wal::open`) removes stale
+`wal.log.walio-tmp` and `snapshot.walio-tmp` files left by a crash before the
+rename, and the old-layout files' `*.walio-tmp` when it migrates.

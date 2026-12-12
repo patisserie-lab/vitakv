@@ -283,7 +283,7 @@ after them, so clients should ignore fields they don't know.
 | `keys` | `42` | Same as `COUNT` |
 | `clients` | `3` | Open connections, including this one |
 | `data_dir` | `/var/lib/vitakv` | `--data` directory, or empty when in-memory |
-| `sync` | `always` | WAL sync mode: `always`, `interval`, or `off` when in-memory |
+| `sync` | `always` | WAL sync mode: `always` (every record is fsynced before `OK`) with `--data`, or `off` when in-memory |
 
 ### Replication
 
