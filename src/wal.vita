@@ -1,9 +1,9 @@
 // Layer 3b: the write-ahead log (M1).
 //
-// Vita has no file append, no open handle, no readdir and no fsync
-// (VITA_NOTES VN-024), so the log is segmented: every record is its own
-// file `DIR/wal-<20-digit seq>`, written with file::try_write (temp file +
-// rename, so a record is never half-visible after a process kill).
+// The log is segmented: every record is its own file
+// `DIR/wal-<20-digit seq>`, written with file::try_write (temp file +
+// rename, so a record is never half-visible after a process kill), then
+// synced with file::sync and file::sync_dir before OK (#16).
 // Recovery probes names in order from the snapshot's base + 1.
 //
 // Record file:  `VKW1 <len> <adler32>\n<hex payload>`
@@ -166,8 +166,25 @@ fn apply_op(s: store::Store, op: str) -> Result<store::Store, str> {
 // ---- writing ----------------------------------------------------------
 
 // All-or-nothing write of a whole file through the selected backend.
+// Pure-vita durable write (#16): temp file + rename (file::try_write), then
+// fsync the file and its directory (vita 26dacf2, VN-024) before the caller
+// replies OK. Like walio, a sync failure after the rename is only a warning:
+// the file is visible and will be replayed, so it must be counted.
+fn put_durable(w: Wal, path: str, text: str) -> bool {
+    ? file::try_write(path, text).is_err() { return false; }
+    file::sync(path) => {
+        Result::Ok(_) => {},
+        Result::Err(e) => { process::error(str::format("vitakv: warning: {} written but not synced ({})", path, e)); },
+    };
+    file::sync_dir(w.dir) => {
+        Result::Ok(_) => {},
+        Result::Err(e) => { process::error(str::format("vitakv: warning: {} written but directory not synced ({})", path, e)); },
+    };
+    true
+}
+
 fn put(w: Wal, path: str, text: str) -> bool {
-    w.walio ? { walback::write(path, text) }! { file::try_write(path, text).is_ok() }
+    w.walio ? { walback::write(path, text) }! { put_durable(w, path, text) }
 }
 
 // Writes one record. The caller replies OK only after this returns Ok.
