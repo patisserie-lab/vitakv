@@ -15,6 +15,11 @@ on:
       - 'tests/fuzz/**'
       - '.github/workflows/nightly-fuzz.yml'
   workflow_dispatch:
+    inputs:
+      force_fail:
+        description: TEST ONLY (#101) - fail the proto native row after writing REPRO.txt, at smoke sizes
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -100,6 +105,8 @@ jobs:
           ITERS: ${{ matrix.iters }}
           PR_ITERS: ${{ matrix.pr_iters }}
           FUZZER: ${{ matrix.fuzzer }}
+          FORCE_FAIL: ${{ inputs.force_fail || false }}
+          ROW_ID: ${{ matrix.id }}
         run: |
           chmod +x vitac-bin/vitac
           export VITAC="$PWD/vitac-bin/vitac"
@@ -107,9 +114,13 @@ jobs:
           export SEED=$(( (RANDOM << 15) | RANDOM )) ARTIFACTS="$RUNNER_TEMP/fuzz-artifacts"
           N="$ITERS"
           [ "$GITHUB_EVENT_NAME" = pull_request ] && N="$PR_ITERS"
+          # TEST ONLY (#101): force_fail dispatch runs at smoke sizes.
+          [ "$FORCE_FAIL" = true ] && N="$PR_ITERS"
           echo "seed=$SEED iterations=$N vitakv=$GITHUB_SHA vita=$(cat VITA_REF) fuzzer=$FUZZER mode=$MODE opt=$OPT" | tee "$TMPDIR/REPRO.txt"
           echo "rerun: SEED=$SEED MODE=$MODE OPT=$OPT ITERATIONS=$N VITAC=/path/to/vitac tests/fuzz/run_${FUZZER}_fuzz.sh" | tee -a "$TMPDIR/REPRO.txt"
           ITERATIONS="$N" bash "tests/fuzz/run_${FUZZER}_fuzz.sh"
+          # TEST ONLY (#101)
+          if [ "$FORCE_FAIL" = true ] && [ "$ROW_ID" = proto-native ]; then echo "force_fail: failing $ROW_ID on purpose"; exit 1; fi
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -120,3 +131,68 @@ jobs:
             ${{ runner.temp }}/fuzz-artifacts
           if-no-files-found: ignore
           retention-days: 30
+      # Small always-on-failure artifact with just REPRO.txt, collected by the report job.
+      - name: Upload REPRO.txt
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: repro-${{ matrix.fuzzer }}-${{ matrix.mode }}
+          path: ${{ runner.temp }}/fuzz/REPRO.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+  # A failed scheduled or manual run (not a PR run) opens an issue labelled
+  # nightly-fuzz, or comments on the open one if it already exists.
+  report:
+    name: Report nightly failure
+    needs: [vitac, fuzz]
+    if: failure() && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: repro-*
+          path: repro
+          merge-multiple: false
+      - name: Open or update the nightly-fuzz issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -u
+          gh label create nightly-fuzz --color B60205 --description "Nightly fuzz run failed" || true
+          failed=$(gh run view "${{ github.run_id }}" --json jobs --jq '[.jobs[] | select(.conclusion == "failure") | .name] | join(", ")')
+          arts=$(gh api "repos/$GH_REPO/actions/runs/${{ github.run_id }}/artifacts" --paginate --jq '.artifacts[] | select(.name | startswith("repro-") or startswith("fuzz-nightly-failure-")) | "- \(.name): \(.archive_download_url | sub("/zip$"; ""))"' || true)
+          body=$(mktemp)
+          {
+            echo "Nightly fuzz failed on \\\`${{ github.ref_name }}\\\` (\\\`${GITHUB_SHA:0:7}\\\`, event: ${{ github.event_name }})."
+            echo
+            echo "- Run: $RUN_URL"
+            echo "- Failed jobs: ${failed:-unknown}"
+            echo
+            echo "Artifacts:"
+            if [ -n "$arts" ]; then echo "$arts"; else echo "- none uploaded"; fi
+            for d in repro/repro-*; do
+              [ -f "$d/REPRO.txt" ] || continue
+              echo
+              echo "### \\\`$(basename "$d")/REPRO.txt\\\`"
+              echo '```'
+              cat "$d/REPRO.txt"
+              echo '```'
+            done
+          } > "$body"
+          cat "$body"
+          existing=$(gh issue list --label nightly-fuzz --state open --limit 100 --json number --jq 'sort_by(.number) | .[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file "$body"
+            echo "commented on #$existing"
+          else
+            title="Nightly fuzz failed ($(TZ=Asia/Bangkok date +%F), ${GITHUB_SHA:0:7})"
+            gh issue create --title "$title" --label nightly-fuzz --body-file "$body"
+          fi
