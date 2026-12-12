@@ -690,7 +690,9 @@ away; update this section when they do.
   listener, the replication link (when following) and the clients. Before
   #94 the 1024th socket made the call fail and the loop stopped serving for
   good. Now `max_clients()` in `src/server.vita` is 1022: an accepted
-  connection beyond it gets `ERR max clients reached` and is closed right away,
+  connection beyond it gets `ERR max clients reached` and is closed right away
+  (without reading its input, so a client that already sent data may get a
+  connection reset instead of the `ERR` line),
   and freed slots are reused
   ([#79](https://github.com/patisserie-lab/vitakv/issues/79),
   `tests/server/maxclients_test.py`).
