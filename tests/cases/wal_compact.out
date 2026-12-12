@@ -4,14 +4,14 @@ OK
 OK
 OK
 snapshot
-wal-00000000000000000004
+wal.log
 b
 c
 OK
 OK
 OK
 snapshot
-wal-00000000000000000005
+wal.log
 b
 c
 d

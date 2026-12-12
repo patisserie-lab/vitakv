@@ -9,8 +9,14 @@ vita's stdlib cannot do yet.
 directory) and `vita_text_wal_append` (O_APPEND + fsync). Both return `ok` or
 `err <reason>` instead of terminating.
 
-The on-disk layout and recovery are unchanged, so a data dir written with
-walio opens with the pure backend and the other way round.
+The on-disk layout is the same as the pure backend's (the single file
+`wal.log`, see README), so a data dir written with walio opens with the pure
+backend and the other way round. The difference is only how bytes reach disk:
+the pure backend keeps one append handle open and calls `sync()` on it, walio
+opens, appends, fsyncs and closes per record (slower, kept as an independent
+implementation and for the directory fsync on create/replace). Choice: walio
+did not get its own layout, because two layouts would double the recovery
+tests for no gain.
 
 Because a native build links every `c::text` symbol (VN-026), walio is chosen
 at build time by swapping the `walback` planet:

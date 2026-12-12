@@ -194,6 +194,16 @@ from one thread with `net::poll_many` and non-blocking reads and writes.
 With `--data` it replays the WAL at startup and logs every committed write
 before sending `OK`.
 
+The WAL is one file, `DIR/wal.log`, opened once in append mode. Each record is a
+frame `VKW2 <seq> <len> <adler32>` plus the hex-encoded payload, appended with one
+write and `handle.sync()` before the reply. Recovery drops a torn tail (the
+last record cut short) by rewriting the file atomically, and refuses to start
+on a damaged record that has valid records after it. `COMPACT` writes the
+snapshot, then replaces `wal.log` with an empty log. A data dir from an older
+vitakv (one `wal-<seq>` file per record) is migrated on open: its records are
+written to `wal.log` (same sequence numbers), then the old files are removed;
+a crash in between is repaired on the next start.
+
 Transactions belong to one connection and have snapshot isolation (M4):
 the outermost `BEGIN` takes a snapshot of the committed store, reads see it
 plus the transaction's own writes, and other clients' later commits stay

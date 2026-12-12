@@ -14,3 +14,11 @@
     ? r.starts("ok nosync") { process::error(str::format("vitakv: warning: {} written but not synced ({})", path, r.after("ok nosync "))); }
     r.starts("ok")
 }
+
+// true when the record was appended and fsynced (O_APPEND, one open/close
+// per record). "err" means the caller must treat the append as failed and
+// repair the log.
+@fn append(path: str, text: str) -> bool {
+    $r = c::text("wal_append", str::format("{}\t{}", path, text));
+    r.starts("ok")
+}

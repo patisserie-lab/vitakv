@@ -1,0 +1,1 @@
+vitakv: migrated 3 WAL records in data to the single-file layout (wal.log)

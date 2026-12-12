@@ -7,3 +7,7 @@
 @fn available() -> bool { false }
 
 @fn write(path: str, text: str) -> bool { file::try_write(path, text).is_ok() }
+
+// Appends one record and syncs it (walio only; the pure backend appends
+// through a file handle in wal.vita).
+@fn append(path: str, text: str) -> bool { false }

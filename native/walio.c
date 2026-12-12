@@ -14,7 +14,8 @@
 //   wal_write:  write <path>.walio-tmp, fsync it, rename over <path>, fsync
 //               the parent directory. Same all-or-nothing visibility as
 //               file::try_write, plus durability across power loss.
-//   wal_append: O_APPEND write + fsync (for a future single-file log).
+//   wal_append: O_APPEND write + fsync + close, one call per record. Used for
+//               the single-file log (wal.log); wal_write creates/replaces it.
 //
 // Build: cc -O2 -shared -fPIC native/walio.c -o libwalio.so
 #include <errno.h>
