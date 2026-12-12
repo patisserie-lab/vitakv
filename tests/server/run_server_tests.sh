@@ -20,6 +20,7 @@ if [ "${WALIO:-0}" = 1 ]; then
   python3 "$HERE/types_test.py" --server "$WORK/vitakv-server --wal-backend=walio" || fail=1
   python3 "$HERE/scan_test.py" --server "$WORK/vitakv-server --wal-backend=walio" || fail=1
   python3 "$HERE/isolation_test.py" --server "$WORK/vitakv-server --wal-backend=walio" || fail=1
+  python3 "$HERE/fairness_test.py" --server "$WORK/vitakv-server --wal-backend=walio" || fail=1
   exit $fail
 fi
 "$VITAC" $OPT "$ROOT/src/server.vita" -o "$WORK/vitakv-server" || exit 2
@@ -31,6 +32,7 @@ python3 "$HERE/server_test.py" --server "$WORK/vitakv-server --wal-backend=vita"
 python3 "$HERE/types_test.py" --server "$WORK/vitakv-server --wal-backend=vita" || fail=1
 python3 "$HERE/scan_test.py" --server "$WORK/vitakv-server --wal-backend=vita" || fail=1
 python3 "$HERE/isolation_test.py" --server "$WORK/vitakv-server --wal-backend=vita" || fail=1
+python3 "$HERE/fairness_test.py" --server "$WORK/vitakv-server --wal-backend=vita" || fail=1
 echo "== server: interpreter"
 python3 "$HERE/server_test.py" --server "$VITAC run $ROOT/src/server.vita --" --cli "$WORK/vitakv-cli" || fail=1
 python3 "$HERE/types_test.py" --server "$VITAC run $ROOT/src/server.vita --" || fail=1
