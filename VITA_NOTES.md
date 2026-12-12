@@ -68,6 +68,7 @@ here; each entry is a self-contained report so it can be fixed later.
 | VN-029 | missing feature | low | both | No checked/overflowing integer arithmetic API: overflow always terminates (exit 70), so callers must pre-check bounds | [#30](https://github.com/phosphorus-lab/vita/issues/30) | fixed in 26dacf2 (`T::checked_add` etc.) |
 | VN-030 | missing feature | low | both | No ordering comparison for strings (`<`) and no sort in the stdlib; `scan.vita` compares bytes and sorts itself | not filed yet | open |
 | VN-032 | surprising behavior | medium | both | `net::poll_many` reports only the first ready socket (lowest index), so a loop that serves one socket per poll starves later sockets | [#31](https://github.com/phosphorus-lab/vita/issues/31) | worked around in vitakv |
+| VN-033 | surprising behavior | medium | native | `--c-lib PATH` records the absolute library path (NEEDED and RUNPATH), so a moved binary cannot find its C library | [#32](https://github.com/phosphorus-lab/vita/issues/32) | open; release workaround uses `patchelf` and `$ORIGIN` |
 
 ## Entries
 
@@ -644,6 +645,19 @@ here; each entry is a self-contained report so it can be fixed later.
 - Expected: a way to learn every ready socket from one poll (like `poll(2)` itself), or at least documentation that only the first is reported.
 - Actual: a server that handles the reported socket and polls again always prefers low indices. In the #74 benchmark some of 64 clients got 0 ops for the whole run (others got 51,620) and max latency reached several seconds.
 - Workaround (vitakv, #25 follow-up): `server.vita` registers clients in round-robin order, starting after the client served last, so every ready client is reached within one pass. `tests/server/fairness_test.py` checks it: before, 8 pipelining clients got `[416, 497056, 0, 0, 496832, 0, 0, 0]` replies in 3 s; after, each got about 129,500.
+- Status (2026-12-12): open.
+
+### VN-033: `--c-lib` bakes the absolute library path into native binaries
+- Category: surprising behavior / tooling
+- Severity: medium (binaries that use the FFI cannot be shipped as built)
+- Vita commit: 26dacf2
+- Mode: native only
+- Found by: Mille-Feuille (release packaging, #38, PR #85)
+- Issue: [phosphorus-lab/vita#32](https://github.com/phosphorus-lab/vita/issues/32)
+- Repro: `cc -O2 -shared -fPIC native/walio.c -o /tmp/w/libwalio.so`, build a walio server with `vitac -O2 --c-lib /tmp/w/libwalio.so src/server.vita -o vk`, then move `vk` and `libwalio.so` together to another directory and delete `/tmp/w`. `readelf -d vk` shows the full `/tmp/w/libwalio.so` in NEEDED and `/tmp/w` in RUNPATH.
+- Expected: the binary records only the library name (soname), or `vitac` offers a way to set the rpath (for example `$ORIGIN`).
+- Actual: the moved binary fails to start with `error while loading shared libraries: /tmp/w/libwalio.so: cannot open shared object file`. `vitac` has no option to change this.
+- Workaround (vitakv): `scripts/release.sh` builds inside the package directory, then runs `patchelf --replace-needed <abs path> libwalio.so` and `patchelf --set-rpath '$ORIGIN'` so `vitakv-server-walio` loads the `libwalio.so` shipped next to it.
 - Status (2026-12-12): open.
 
 ## Missing features that are not bugs (seen while building vitakv)
