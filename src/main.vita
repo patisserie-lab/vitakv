@@ -18,11 +18,14 @@
 #db;
 #wal;
 #walback;
+#version;
 
 @struct Opts { data: str, walio: bool }
 
+fn usage_text() -> str { "usage: vitakv [--data DIR] [--wal-backend=vita|walio] [--help] [--version]" }
+
 fn usage(msg: str) -> Opts {
-    process::error(str::format("vitakv: {}\nusage: vitakv [--data DIR] [--wal-backend=vita|walio]", msg));
+    process::error(str::format("vitakv: {}\n{}", msg, usage_text()));
     process::exit(2);
     Opts { data = "", walio = false }
 }
@@ -38,6 +41,7 @@ fn parse_args() -> Opts {
             o.data = process::arg(i + 1);
             i += 1;
         }! {
+            version::flag(a, "vitakv", usage_text());
             ? a == "--wal-backend=walio" {
                 ? !walback::available() { return usage("--wal-backend=walio needs a walio build (native/README.md)"); }
                 o.walio = true;

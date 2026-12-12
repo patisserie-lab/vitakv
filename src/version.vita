@@ -1,0 +1,26 @@
+// The vitakv version: printed by `--version` of every binary (vitakv,
+// vitakv-server, vitakv-cli) and reported by INFO as `version`
+// (PROTOCOL.md). Change it only here. scripts/release.sh checks that a
+// release tag matches it (v2.0.0, or v2.0.0-rc.N for a prerelease).
+
+#stdlib::io;
+#stdlib::process;
+#stdlib::string;
+#vita_ref;
+
+@fn number() -> str { "2.0.0" }
+
+// "vitakv-cli 2.0.0 (vita 26dacf2)"
+@fn line(prog: str) -> str { str::format("{} {} (vita {})", prog, number(), vita_ref::short()) }
+
+// Called for each option a binary does not otherwise know. `--version`
+// prints line(prog), `--help` / `-h` prints the usage text; both to stdout,
+// then exit 0. Any other argument returns and the caller handles it.
+@fn flag(a: str, prog: str, usage: str) {
+    ? a == "--version" { io::writeln(line(prog)); process::exit(0); }
+    ? a == "--help" || a == "-h" {
+        io::writeln(usage);
+        io::writeln(str::format("{}\nDocs: README.md and PROTOCOL.md in the release package.", line(prog)));
+        process::exit(0);
+    }
+}
