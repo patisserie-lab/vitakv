@@ -1,0 +1,2 @@
+vitakv: warning: dropped damaged last WAL record 3 (short record)
+vitakv: migrated 2 WAL records in data to the single-file layout (wal.log)

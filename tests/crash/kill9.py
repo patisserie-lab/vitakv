@@ -168,7 +168,7 @@ def main():
         mid += not finished
         total_acked += acked
     print(f"ok: {args.rounds} rounds, {mid} killed mid-burst, {total_acked} acked writes checked, "
-          f"{len(known)} keys at end, {len([f for f in os.listdir(data) if f.startswith('wal-')])} wal segments")
+          f"{len(known)} keys at end, {len([f for f in os.listdir(data) if f.startswith('wal-')])} legacy wal files")
     if total_acked == 0 or mid == 0:
         print(f"FAIL: nothing was tested (acked={total_acked}, killed mid-burst={mid}); "
               f"adjust --max-delay/--ops. seed={args.seed}")

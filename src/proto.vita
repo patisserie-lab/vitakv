@@ -221,10 +221,9 @@ fn out(c: Conn, sh: Shared, reply: str) -> Out { Out { conn = c, shared = sh, re
 fn log_change(sh: Shared, payload: str) -> Logged {
     ? !sh.wal.on { return Logged { shared = sh, ok = true }; }
     $p = payload == "STATE" ? { wal::state_payload(sh.committed) }! { payload };
-    wal::append(sh.wal, p) => {
-        Result::Ok(w) => { sh.wal = w; Logged { shared = sh, ok = true } },
-        Result::Err(_) => Logged { shared = sh, ok = false },
-    }
+    $d = wal::append(sh.wal, p);
+    sh.wal = d.wal;
+    Logged { shared = sh, ok = d.err.byte_len() == 0 }
 }
 
 // A write outside a transaction: publish `next` as committed and log it.
@@ -741,10 +740,9 @@ fn do_load(c: Conn, sh: Shared, line: str) -> Out {
 
 fn do_compact(c: Conn, sh: Shared) -> Out {
     db::depth(c.db) > 0 ? { out(c, sh, err("not allowed inside a transaction")) }! {
-        wal::compact(sh.wal, sh.committed) => {
-            Result::Ok(w) => { sh.wal = w; out(c, sh, "OK\n") },
-            Result::Err(e) => out(c, sh, err(e)),
-        }
+        $d = wal::compact(sh.wal, sh.committed);
+        sh.wal = d.wal;
+        d.err.byte_len() == 0 ? { out(c, sh, "OK\n") }! { out(c, sh, err(d.err)) }
     }
 }
 

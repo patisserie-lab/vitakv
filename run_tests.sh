@@ -70,7 +70,7 @@ for name in "${names[@]}"; do
     phase=1; pin="$in"
     while [ -f "$pin" ]; do
       pre="$ROOT/tests/cases/$name.pre$phase.sh"
-      if [ -f "$pre" ]; then ( cd "$WORK/$mode" && bash "$pre" >> "$WORK/$mode.out" ); fi
+      if [ -f "$pre" ]; then ( cd "$WORK/$mode" && CASES="$ROOT/tests/cases" bash "$pre" >> "$WORK/$mode.out" ); fi
       if [ "$mode" = run ]; then
         ( cd "$WORK/run" && "$VITAC" run "$SRC/main.vita" "${fuel_args[@]}" "${clib[@]}" -- "${args[@]}" < "$pin" >> "$WORK/run.out" 2>> "$WORK/run.err" ); rc=$?
       else

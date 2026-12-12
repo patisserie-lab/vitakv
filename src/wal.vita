@@ -1,18 +1,39 @@
 // Layer 3b: the write-ahead log (M1).
 //
-// The log is segmented: every record is its own file
-// `DIR/wal-<20-digit seq>`, written with file::try_write (temp file +
-// rename, so a record is never half-visible after a process kill), then
-// synced with file::sync and file::sync_dir before OK (#16).
-// Recovery probes names in order from the snapshot's base + 1.
+// One append-only file, DIR/wal.log, plus an optional DIR/snapshot.
+// The pure-vita backend keeps the log open in append mode (file::open) and
+// syncs through the handle (Handle::sync) before every OK. A record is
 //
-// Record file:  `VKW1 <len> <adler32>\n<hex payload>`
-// Snapshot:     `VKS1 <base> <len> <adler32>\n<hex payload>` in DIR/snapshot
+//   VKW2 <seq> <len> <adler32>\n<hex payload>\n
 //
-// The payload is hex-encoded UTF-8 so a file is always plain ASCII: a
-// truncated or partly overwritten record still reads as valid UTF-8.
-// Recovery reads with file::read_bytes, so even a record damaged with
-// non-UTF-8 bytes is reported instead of stopping the program (VN-025). Decoded payloads:
+// seq counts records from 1 across the life of the data dir; len and
+// adler32 are those of the hex text. The payload is hex-encoded UTF-8, so
+// the whole file is plain ASCII and a record boundary ("\nVKW2 ") can never
+// appear inside a payload.
+// Snapshot:  VKS1 <base> <len> <adler32>\n<hex payload>  in DIR/snapshot
+// It holds every record with seq <= base (written by COMPACT, which then
+// resets the log).
+//
+// Recovery reads snapshot, then wal.log (file::read_bytes, so damaged
+// non-UTF-8 bytes are reported, VN-025). A record that is incomplete or
+// fails its checksum with nothing valid after it is a torn tail: it was
+// never acknowledged, so it is dropped and the file is truncated to the last
+// good record (by an atomic rewrite, vita has no truncate). A bad record
+// with a valid record after it is corruption in the middle: refuse to start.
+// Records with seq <= base (left by a COMPACT that crashed before resetting
+// the log) are skipped and removed.
+//
+// Failures while running: if an append fails (write or sync), the reply is
+// ERR cannot write log and the file is rewritten to its last good length
+// (repair) before the next append, so a half-written record never ends up
+// in the middle of the log.
+//
+// Layout v1 (before the single-file log) stored one file per record,
+// DIR/wal-<20-digit seq>, each "VKW1 <len> <adler32>\n<hex payload>". open()
+// migrates such a data dir transparently: it reads the old records, writes
+// wal.log atomically, and only then removes the old files (see migrate).
+//
+// Decoded payloads:
 //   SET<TAB>key<TAB>value | DEL<TAB>key | STATE<LF><persist::encode text>
 //   PUT<TAB>key<TAB>kind<TAB>expiry<TAB>value (M3: a whole typed entry, a
 //     persist v2 line; expiry is absolute Unix ms so replay is independent
@@ -28,13 +49,26 @@
 #store;
 #walback;
 
-// `walio` selects native/walio.c (fsync) instead of file::try_write; it
-// is only available in a walio build (see native/README.md). Default: pure vita.
-@struct Wal { dir: str, on: bool, base: usize, next: usize, walio: bool }
+// `walio` selects native/walio.c instead of the vita file handle: appends
+// go through its wal_append (open, write, fsync, close per record) and whole
+// files through wal_write; it is only available in a walio build (see
+// native/README.md). The layout is the same. Default: pure vita.
+// `h` is the open append handle (pure backend; hopen), `size` the length of the
+// good part of the log, `bad` is set when the file may hold a failed partial
+// append that repair() has not removed yet.
+@struct Wal { dir: str, on: bool, base: usize, next: usize, walio: bool, h: file::Handle, hopen: bool, size: usize, bad: bool }
+
+// The result of append/compact: the (possibly changed) log and an error
+// text, "" on success. The log is returned on failure too, because a repair
+// may have replaced the open file.
+@struct Done { wal: Wal, err: str }
 
 impl Wal {
     // A disabled log: vitakv without --data.
-    @fn off() -> Wal { .{ dir = "", on = false, base = 0, next = 1, walio = false } }
+    @fn off() -> Wal {
+        .{ dir = "", on = false, base = 0, next = 1, walio = false, h = file::Handle { token = 0i64 - 1i64 },
+           hopen = false, size = 0, bad = false }
+    }
 }
 
 // ---- encoding ---------------------------------------------------------
@@ -66,13 +100,7 @@ fn pad20(n: usize) -> str {
     s
 }
 
-fn seg_path(w: Wal, seq: usize) -> str { str::format("{}/wal-{}", w.dir, pad20(seq)) }
 fn snap_path(w: Wal) -> str { str::format("{}/snapshot", w.dir) }
-
-fn frame(payload: str) -> str {
-    $h = hex_of(payload);
-    str::format("VKW1 {} {}\n{}", h.byte_len(), adler32(h), h)
-}
 
 fn parse_num(text: str) -> Result<usize, str> {
     usize::parse(text) => {
@@ -163,70 +191,42 @@ fn apply_op(s: store::Store, op: str) -> Result<store::Store, str> {
     }
 }
 
-// ---- writing ----------------------------------------------------------
+// ---- files ------------------------------------------------------------
 
-// All-or-nothing write of a whole file through the selected backend.
-// Pure-vita durable write (#16): temp file + rename (file::try_write), then
-// fsync the file and its directory (vita 26dacf2, VN-024) before the caller
-// replies OK. Like walio, a sync failure after the rename is only a warning:
-// the file is visible and will be replayed, so it must be counted.
+fn log_path(w: Wal) -> str { str::format("{}/wal.log", w.dir) }
+
+fn frame2(seq: usize, payload: str) -> str {
+    $h = hex_of(payload);
+    str::format("VKW2 {} {} {}\n{}\n", seq, h.byte_len(), adler32(h), h)
+}
+
+fn die(msg: str) {
+    process::error(str::format("vitakv: {}", msg));
+    process::exit(1);
+}
+
+fn warn(msg: str) { process::error(str::format("vitakv: warning: {}", msg)); }
+
+// All-or-nothing write of a whole file: temp file + rename
+// (file::try_write), then fsync of the file and its directory (vita
+// 26dacf2, VN-024) or, with walio, native/walio.c. A sync failure after the
+// rename is only a warning: the file is visible and will be replayed, so it
+// must be counted.
 fn put_durable(w: Wal, path: str, text: str) -> bool {
     ? file::try_write(path, text).is_err() { return false; }
     file::sync(path) => {
         Result::Ok(_) => {},
-        Result::Err(e) => { process::error(str::format("vitakv: warning: {} written but not synced ({})", path, e)); },
+        Result::Err(e) => { warn(str::format("{} written but not synced ({})", path, e)); },
     };
     file::sync_dir(w.dir) => {
         Result::Ok(_) => {},
-        Result::Err(e) => { process::error(str::format("vitakv: warning: {} written but directory not synced ({})", path, e)); },
+        Result::Err(e) => { warn(str::format("{} written but directory not synced ({})", path, e)); },
     };
     true
 }
 
 fn put(w: Wal, path: str, text: str) -> bool {
     w.walio ? { walback::write(path, text) }! { put_durable(w, path, text) }
-}
-
-// Writes one record. The caller replies OK only after this returns Ok.
-@fn append(w: Wal, payload: str) -> Result<Wal, str> {
-    ? !w.on { return Result::Ok(w); }
-    put(w, seg_path(w, w.next), frame(payload)) ? {
-        w.next = w.next + 1;
-        Result::Ok(w)
-    }! {
-        Result::Err("cannot write log")
-    }
-}
-
-// Snapshot `s` (which must reflect every record so far), then drop the
-// records it covers. A crash between the two steps only leaves extra
-// segments at or below the new base; open() removes them.
-@fn compact(w: Wal, s: store::Store) -> Result<Wal, str> {
-    ? !w.on { return Result::Err("no data dir (start with --data DIR)"); }
-    $base = w.next - 1;
-    $h = hex_of(persist::encode(s));
-    $text = str::format("VKS1 {} {} {}\n{}", base, h.byte_len(), adler32(h), h);
-    ? !put(w, snap_path(w), text) { return Result::Err("cannot write snapshot"); }
-    * i: (w.base + 1)..(base + 1) {
-        file::remove_file(seg_path(w, i));
-    }
-    // walio stages writes in `<path>.walio-tmp`; a crash before the rename
-    // can leave one behind for the next segment or the snapshot.
-    ? w.walio {
-        file::remove_file(str::format("{}.walio-tmp", seg_path(w, w.next)));
-        file::remove_file(str::format("{}.walio-tmp", snap_path(w)));
-    }
-    w.base = base;
-    Result::Ok(w)
-}
-
-// ---- recovery ---------------------------------------------------------
-
-@struct Opened { wal: Wal, store: store::Store, replayed: usize }
-
-fn die(msg: str) {
-    process::error(str::format("vitakv: {}", msg));
-    process::exit(1);
 }
 
 // Reads a log file as text. Err for an I/O error or non-UTF-8 content.
@@ -239,6 +239,122 @@ fn read_text(path: str) -> Result<str, str> {
         Result::Err(e) => Result::Err(e),
     }
 }
+
+fn text_of(d: bytes::Bytes, from: usize, to: usize) -> Result<str, str> {
+    d.slice(from, to) => {
+        Result::Ok(x) => x.to_utf8(),
+        Result::Err(e) => Result::Err(e),
+    }
+}
+
+// ---- the open log -----------------------------------------------------
+
+fn close_log(w: Wal) -> Wal {
+    ? w.hopen {
+        w.h.close() => {
+            Result::Ok(_) => {},
+            Result::Err(_) => {},
+        };
+        w.hopen = false;
+    }
+    w
+}
+
+// Opens wal.log for appending (pure backend; walio opens it per record).
+fn open_log(w: Wal) -> Wal {
+    ? w.walio { w.bad = false; return w; }
+    file::open(log_path(w), "append") => {
+        Result::Ok(h) => { w.h = h; w.hopen = true; w.bad = false; },
+        Result::Err(e) => { warn(str::format("cannot open the WAL for appending ({})", e)); w.hopen = false; w.bad = true; },
+    };
+    w
+}
+
+// Writes one framed record at the end of the log and syncs it.
+fn write_record(w: Wal, text: str) -> bool {
+    ? w.walio { return walback::append(log_path(w), text); }
+    ? !w.hopen { return false; }
+    w.h.write(text) => {
+        Result::Ok(_) => {},
+        Result::Err(_) => { return false; },
+    };
+    w.h.sync() => {
+        Result::Ok(_) => true,
+        Result::Err(_) => false,
+    }
+}
+
+// Makes wal.log exactly its first w.size bytes again after a failed append
+// (an atomic rewrite), and reopens it. w.bad stays set if that fails.
+fn repair(w: Wal) -> Wal {
+    w = close_log(w);
+    $good = true;
+    file::read_bytes(log_path(w)) => {
+        Result::Ok(b) => {
+            $d = b.freeze();
+            ? d.len() < w.size { good = false; }
+            ? good && d.len() > w.size {
+                text_of(d, 0, w.size) => {
+                    Result::Ok(t) => { good = put(w, log_path(w), t); },
+                    Result::Err(_) => { good = false; },
+                };
+            }
+        },
+        Result::Err(_) => { good = false; },
+    };
+    ? !good { w.bad = true; return w; }
+    open_log(w)
+}
+
+// ---- appending --------------------------------------------------------
+
+// Writes one record. The caller replies OK only when err is "".
+@fn append(w: Wal, payload: str) -> Done {
+    ? !w.on { return Done { wal = w, err = "" }; }
+    ? w.bad {
+        w = repair(w);
+        ? w.bad { return Done { wal = w, err = "cannot write log" }; }
+    }
+    $text = frame2(w.next, payload);
+    write_record(w, text) ? {
+        w.size = w.size + text.byte_len();
+        w.next = w.next + 1;
+        Done { wal = w, err = "" }
+    }! {
+        w = repair(w);
+        Done { wal = w, err = "cannot write log" }
+    }
+}
+
+// Snapshot `s` (which must reflect every record so far), then reset the
+// log. A crash between the two steps leaves records at or below the new
+// base in wal.log; open() skips and removes them.
+@fn compact(w: Wal, s: store::Store) -> Done {
+    ? !w.on { return Done { wal = w, err = "no data dir (start with --data DIR)" }; }
+    ? w.bad {
+        w = repair(w);
+        ? w.bad { return Done { wal = w, err = "cannot write log" }; }
+    }
+    $base = w.next - 1;
+    $h = hex_of(persist::encode(s));
+    $text = str::format("VKS1 {} {} {}\n{}", base, h.byte_len(), adler32(h), h);
+    ? !put(w, snap_path(w), text) { return Done { wal = w, err = "cannot write snapshot" }; }
+    w.base = base;
+    // The old file is replaced, so the open handle must be reopened.
+    w = close_log(w);
+    ? put(w, log_path(w), "") {
+        w.size = 0;
+    }! {
+        warn("COMPACT could not reset wal.log; its records are covered by the snapshot and are removed at the next start");
+    }
+    w = open_log(w);
+    ? w.bad { return Done { wal = w, err = "cannot write log" }; }
+    Done { wal = w, err = "" }
+}
+
+// ---- recovery ---------------------------------------------------------
+
+@struct Opened { wal: Wal, store: store::Store, replayed: usize }
 
 fn read_snapshot(w: Wal) -> Opened {
     $text = read_text(snap_path(w)) => {
@@ -258,49 +374,222 @@ fn read_snapshot(w: Wal) -> Opened {
     Opened { wal = w, store = s.unwrap(), replayed = 0 }
 }
 
+// One parsed record of wal.log.
+@struct Rec { ok: bool, why: str, seq: usize, payload: str, end: usize }
+
+fn bad_rec(why: str) -> Rec { Rec { ok = false, why = why, seq = 0, payload = "", end = 0 } }
+
+// Parses the record that starts at byte `off` of `d`.
+fn parse_rec(d: bytes::Bytes, off: usize) -> Rec {
+    $total = d.len();
+    ? off >= total { return bad_rec("short record"); }
+    $hend = off + 96;
+    ? hend > total { hend = total; }
+    $nl: Result<usize, str> = d.slice(off, hend) => {
+        Result::Ok(x) => x.find(bytes::Bytes::from_utf8("\n")),
+        Result::Err(e) => Result::Err(e),
+    };
+    ? nl.is_err() { return bad_rec(hend == total ? { "short record" }! { "bad header" }); }
+    $line = text_of(d, off, off + nl.unwrap());
+    ? line.is_err() { return bad_rec("bad header"); }
+    $head = line.unwrap().split(" ");
+    ? head.len() != 4 || head[0] != "VKW2" { return bad_rec("bad header"); }
+    $seq = parse_num(head[1]);
+    $len = parse_num(head[2]);
+    $sum = parse_num(head[3]);
+    ? seq.is_err() || len.is_err() || sum.is_err() { return bad_rec("bad header"); }
+    $bstart = off + nl.unwrap() + 1;
+    $n = len.unwrap();
+    ? n > total || bstart + n + 1 > total { return bad_rec("short record"); }
+    $body = text_of(d, bstart, bstart + n);
+    ? body.is_err() { return bad_rec("not valid UTF-8"); }
+    ? adler32(body.unwrap()) != sum.unwrap() { return bad_rec("bad checksum"); }
+    $term = d.get(bstart + n);
+    ? term.is_err() || term.unwrap() != 10 { return bad_rec("short record"); }
+    $p = unhex(body.unwrap());
+    ? p.is_err() { return bad_rec("bad hex"); }
+    Rec { ok = true, why = "", seq = seq.unwrap(), payload = p.unwrap(), end = bstart + n + 1 }
+}
+
+// True when a valid record starts anywhere at or after byte `from`: then
+// a bad record before it is damage in the middle of the log, not a torn tail.
+fn later_record(d: bytes::Bytes, from: usize) -> bool {
+    $marker = bytes::Bytes::from_utf8("\nVKW2 ");
+    $pos = from;
+    $found = false;
+    $go = true;
+    * go && pos < d.len() {
+        $rest: Result<bytes::Bytes, str> = d.slice(pos, d.len());
+        ? rest.is_err() { go = false; }
+        ? go {
+            rest.unwrap().find(marker) => {
+                Result::Ok(i) => {
+                    $at = pos + i + 1;
+                    ? parse_rec(d, at).ok { found = true; go = false; }! { pos = at; }
+                },
+                Result::Err(_) => { go = false; },
+            };
+        }
+    }
+    found
+}
+
+// Replays wal.log (already read into `d`) on top of `s`, then drops covered
+// and damaged bytes from the file.
+fn replay_log(w: Wal, s0: store::Store, d: bytes::Bytes) -> Opened {
+    $s = s0;
+    $off: usize = 0;
+    $first_live: usize = 0;
+    $have_live = false;
+    $good_end: usize = 0;
+    $expected = w.base + 1;
+    $n: usize = 0;
+    $go = true;
+    * go && off < d.len() {
+        $r = parse_rec(d, off);
+        $okr = r.ok;
+        $why = r.why;
+        $live = okr && r.seq > w.base;
+        ? live && r.seq != expected { okr = false; why = "bad sequence"; }
+        $ns = s;
+        ? okr && live {
+            apply(s, r.payload) => {
+                Result::Ok(x) => { ns = x; },
+                Result::Err(_) => { okr = false; why = "bad payload"; },
+            };
+        }
+        ? okr {
+            ? live {
+                ? !have_live { have_live = true; first_live = off; }
+                s = ns;
+                n += 1;
+                expected += 1;
+            }
+            off = r.end;
+            good_end = off;
+        }! {
+            ? later_record(d, off + 1) {
+                die(str::format("corrupt WAL record {} ({}) with later records after it", expected, why));
+            }
+            // A torn or damaged last record was never acknowledged with OK
+            // as a complete write; drop it.
+            warn(str::format("dropped damaged last WAL record {} ({})", expected, why));
+            go = false;
+        }
+    }
+    $keep = have_live ? { first_live }! { good_end };
+    ? keep > 0 || good_end < d.len() {
+        text_of(d, keep, good_end) => {
+            Result::Ok(t) => { ? !put(w, log_path(w), t) { die("cannot rewrite the WAL"); } },
+            Result::Err(_) => { die("cannot rewrite the WAL"); },
+        };
+    }
+    w.next = expected;
+    w.size = good_end - keep;
+    Opened { wal = w, store = s, replayed = n }
+}
+
+// ---- migration from the one-file-per-record layout --------------------
+
+fn seg_path(w: Wal, seq: usize) -> str { str::format("{}/wal-{}", w.dir, pad20(seq)) }
+
+fn remove_if(path: str) { ? file::exists(path) { file::remove_file(path); } }
+
+// Removes the old record files: those covered by the snapshot (left by a
+// COMPACT that crashed) and the live ones from base + 1 on, plus any
+// *.walio-tmp next to them. Files after a gap in the numbering are never
+// read by either layout and are left alone.
+fn remove_legacy(w: Wal, base: usize) {
+    $old = base;
+    * old > 0 && file::exists(seg_path(w, old)) {
+        file::remove_file(seg_path(w, old));
+        remove_if(str::format("{}.walio-tmp", seg_path(w, old)));
+        old = old - 1;
+    }
+    $n = base + 1;
+    * file::exists(seg_path(w, n)) {
+        file::remove_file(seg_path(w, n));
+        remove_if(str::format("{}.walio-tmp", seg_path(w, n)));
+        n = n + 1;
+    }
+    remove_if(str::format("{}.walio-tmp", seg_path(w, n)));
+    file::sync_dir(w.dir) => {
+        Result::Ok(_) => {},
+        Result::Err(_) => {},
+    };
+}
+
+// Layout v1 -> v2. The old records (valid ones from the snapshot's base + 1
+// on) are re-framed with the same sequence numbers into a new wal.log,
+// which is written atomically; only after that are the old files removed. A
+// crash in between leaves both: open() then finds wal.log already complete
+// and just removes the old files (same call, below). Damage is judged by the
+// old rules: a damaged last record is dropped, one with later records after
+// it stops the start before anything is changed.
+fn migrate(w: Wal, base: usize) {
+    $text = "";
+    $n = base + 1;
+    $go = true;
+    $count: usize = 0;
+    * go && file::is_file(seg_path(w, n)) {
+        $path = seg_path(w, n);
+        $r: Result<str, str> = read_text(path) => {
+            Result::Ok(t) => unframe(t),
+            Result::Err(e) => Result::Err(e),
+        };
+        r => {
+            Result::Ok(p) => {
+                text = str::format("{}{}", text, frame2(n, p));
+                count += 1;
+                n = n + 1;
+            },
+            Result::Err(e) => {
+                ? file::exists(seg_path(w, n + 1)) {
+                    die(str::format("corrupt WAL record {} ({}) with later records after it", n, e));
+                }
+                warn(str::format("dropped damaged last WAL record {} ({})", n, e));
+                go = false;
+            },
+        };
+    }
+    ? !put(w, log_path(w), text) { die("cannot write wal.log while migrating the old WAL layout"); }
+    remove_legacy(w, base);
+    process::error(str::format("vitakv: migrated {} WAL records in {} to the single-file layout (wal.log)", count, w.dir));
+}
+
+// ---- open -------------------------------------------------------------
+
 // Opens (creating if needed) the data dir and replays it.
 @fn open(dir: str, walio: bool) -> Opened {
     file::ensure_dir(dir);
-    $w = Wal { dir = dir, on = true, base = 0, next = 1, walio = walio };
+    $w = Wal { dir = dir, on = true, base = 0, next = 1, walio = walio, h = file::Handle { token = 0i64 - 1i64 },
+               hopen = false, size = 0, bad = false };
     $o = file::is_file(snap_path(w)) ? { read_snapshot(w) }! {
         Opened { wal = w, store = store::Store::empty(), replayed = 0 }
     };
     w = o.wal;
     $s = o.store;
 
-    // Leftovers of a COMPACT that crashed before removing its segments.
-    $old = w.base;
-    * old > 0 && file::exists(seg_path(w, old)) {
-        file::remove_file(seg_path(w, old));
-        old = old - 1;
+    // A crash during a walio write can leave its staging file.
+    remove_if(str::format("{}.walio-tmp", log_path(w)));
+    remove_if(str::format("{}.walio-tmp", snap_path(w)));
+
+    // Layout v1 files: the next record file after the snapshot, or one the
+    // snapshot already covers.
+    $legacy = file::is_file(seg_path(w, w.base + 1)) || (w.base > 0 && file::exists(seg_path(w, w.base)));
+    ? legacy {
+        ? file::is_file(log_path(w)) { remove_legacy(w, w.base); }! { migrate(w, w.base); }
     }
 
-    $n: usize = 0;
-    $go = true;
-    * go && file::is_file(seg_path(w, w.next)) {
-        $path = seg_path(w, w.next);
-        $r: Result<store::Store, str> = read_text(path) => { Result::Ok(t) => unframe(t), Result::Err(e) => Result::Err(e), } => {
-            Result::Ok(p) => apply(s, p),
-            Result::Err(e) => Result::Err(e),
-        };
-        r => {
-            Result::Ok(next) => {
-                s = next;
-                n += 1;
-                w.next = w.next + 1;
-            },
-            Result::Err(e) => {
-                ? file::exists(seg_path(w, w.next + 1)) {
-                    die(str::format("corrupt WAL record {} ({}) with later records after it", w.next, e));
-                }! {
-                    // A torn or damaged last record was never acknowledged
-                    // with OK as a complete write; drop it.
-                    process::error(str::format("vitakv: dropped damaged last WAL record {} ({})", w.next, e));
-                    file::remove_file(path);
-                }
-                go = false;
-            },
-        };
+    ? !file::is_file(log_path(w)) {
+        ? !put(w, log_path(w), "") { die("cannot create wal.log"); }
     }
-    Opened { wal = w, store = s, replayed = n }
+    $d = file::read_bytes(log_path(w)) => {
+        Result::Ok(b) => b.freeze(),
+        Result::Err(e) => { die(str::format("cannot read wal.log ({})", e)); bytes::Bytes::new() },
+    };
+    $res = replay_log(w, s, d);
+    w = open_log(res.wal);
+    ? w.bad { die("cannot open wal.log for appending"); }
+    Opened { wal = w, store = res.store, replayed = res.replayed }
 }

@@ -184,6 +184,11 @@ jobs:
           OPT: ${{ matrix.opt }}
         run: VITAC="$PWD/vitac-bin/vitac" bash tests/walio/dirsync.sh
 
+      - name: Sync failure on the pure backend (tests/walio/appendfail.sh)
+        env:
+          OPT: ${{ matrix.opt }}
+        run: VITAC="$PWD/vitac-bin/vitac" bash tests/walio/appendfail.sh
+
       - name: kill -9 with walio (native, then interpreter)
         env:
           OPT: ${{ matrix.opt }}

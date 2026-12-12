@@ -60,9 +60,9 @@ fn compact(d: db::Db, w: wal::Wal) -> Compacted {
     db::depth(d) > 0 ? {
         Compacted { out = "ERR not allowed inside a transaction", wal = w }
     }! {
-        wal::compact(w, db::current(d)) => {
-            Result::Ok(next) => Compacted { out = "OK", wal = next },
-            Result::Err(e) => Compacted { out = str::format("ERR {}", e), wal = w },
+        $r = wal::compact(w, db::current(d));
+        r.err.byte_len() == 0 ? { Compacted { out = "OK", wal = r.wal } }! {
+            Compacted { out = str::format("ERR {}", r.err), wal = r.wal }
         }
     }
 }
@@ -88,14 +88,13 @@ fn main() {
                 }
                 ? w.on && step.log.byte_len() > 0 {
                     $payload = step.log == cli::log_state() ? { wal::state_payload(db::current(step.db)) }! { step.log };
-                    wal::append(w, payload) => {
-                        Result::Ok(next) => { w = next; },
-                        Result::Err(e) => {
-                            // Not durable, so not applied either.
-                            step.db = d;
-                            step.out = str::format("ERR {}", e);
-                        },
-                    };
+                    $ap = wal::append(w, payload);
+                    w = ap.wal;
+                    ? ap.err.byte_len() > 0 {
+                        // Not durable, so not applied either.
+                        step.db = d;
+                        step.out = str::format("ERR {}", ap.err);
+                    }
                 }
                 d = step.db;
                 ? step.show { io::writeln(step.out); }

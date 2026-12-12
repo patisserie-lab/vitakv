@@ -1,1 +1,1 @@
-vitakv: dropped damaged last WAL record 3 (bad checksum)
+vitakv: warning: dropped damaged last WAL record 3 (bad checksum)

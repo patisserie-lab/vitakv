@@ -1,2 +1,2 @@
-# Torn last record: keep only part of it.
-head -c 20 data/wal-00000000000000000003 > t && mv t data/wal-00000000000000000003
+# Torn last record: its hex body is cut short.
+head -c $(( $(stat -c%s data/wal.log) - 10 )) data/wal.log > t && mv t data/wal.log
