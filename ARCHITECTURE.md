@@ -692,13 +692,11 @@ away; update this section when they do.
   after clients disconnect, until the server is restarted. Checked by opening
   connections: 1023 clients get replies, the 1024th and later do not. Tracked in
   [#79](https://github.com/patisserie-lab/vitakv/issues/79).
-- **`LOAD` of a file that is not valid UTF-8 stops the server.** `persist::load`
-  uses `file::read`, which terminates the program (VN-025). `try_read` and
-  `read_bytes` exist since `26dacf2` (the WAL uses them) but `LOAD` does not yet.
-  [`PROTOCOL.md`](PROTOCOL.md) says `ERR corrupt file`. The same holds for the stdin CLI. Tracked in
-  [#80](https://github.com/patisserie-lab/vitakv/issues/80).
-- **`INFO` reports `vita_ref` `41a15b3`**, a string written into `proto.vita`, not
-  the value in `VITA_REF`.
+- **`LOAD` of a file that is not valid UTF-8** used to stop the server, because
+  `persist::load` used `file::read`, which terminates the program (VN-025). It now
+  reads with `file::read_bytes` and replies `ERR corrupt file` ([#80](https://github.com/patisserie-lab/vitakv/issues/80)).
+- **`INFO` `vita_ref`** comes from `src/vita_ref.vita`, which must match the short
+  form of `VITA_REF` (`tests/unit/run_unit_tests.sh` checks it).
 - `INFO` `sync` is `always` with `--data` and `off` without it.
 - Whole-store design: all data in memory, linear key lookup, a whole-container
   log record per write, a full sort per `SCAN` page, and the whole log is read

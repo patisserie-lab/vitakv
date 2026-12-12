@@ -279,7 +279,7 @@ after them, so clients should ignore fields they don't know.
 | Field | Example | Meaning |
 |---|---|---|
 | `version` | `2.0.0` | vitakv version |
-| `vita_ref` | `41a15b3` | Vita commit the server was built with |
+| `vita_ref` | `26dacf2` | Vita commit the server was built with |
 | `keys` | `42` | Same as `COUNT` |
 | `clients` | `3` | Open connections, including this one |
 | `data_dir` | `/var/lib/vitakv` | `--data` directory, or empty when in-memory |
@@ -341,6 +341,7 @@ follower makes the leader buffer its stream in memory.
 | `ERR usage: ...` | Wrong number of arguments. The text shows the right form. |
 | `ERR request is not UTF-8` | The request line is not valid UTF-8. The line is skipped and the connection stays open. |
 | `ERR line too long` | The request line is over 1 MiB. The server replies and then closes the connection. |
+| `ERR request may not contain CR` | The request line contains a CR other than the one right before the LF (keys and values may not contain CR). The command is not run and the connection stays open. |
 | `ERR cannot write log` | The write-ahead log could not be written. The write did not happen. |
 
 ## Example session
