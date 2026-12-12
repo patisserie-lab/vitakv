@@ -14,7 +14,8 @@ updates, `Result` and enums, file I/O, TCP with `net::poll_many`, and the
 interpreter versus native code. Anything strange we hit in the language goes
 into [`VITA_NOTES.md`](VITA_NOTES.md). The plan for each milestone is in
 [`ROADMAP.md`](ROADMAP.md). To see how the pieces fit together, read
-[`ARCHITECTURE.md`](ARCHITECTURE.md).
+[`ARCHITECTURE.md`](ARCHITECTURE.md). Changes in each release are listed in
+[`CHANGELOG.md`](CHANGELOG.md).
 
 ## Features
 
@@ -113,7 +114,7 @@ Only a walio build accepts `--wal-backend=walio`. A pure build exits 2 with
 Start the server. Without `--data` it keeps everything in memory:
 
 ```sh
-./vitakv-server [--host H] [--port P] [--data DIR] [--wal-backend=vita|walio]
+./vitakv-server [--host H] [--port P] [--data DIR] [--wal-backend=vita|walio] [--follow HOST:PORT] [--help] [--version]
 ```
 
 | Option | Default | Meaning |
@@ -122,6 +123,9 @@ Start the server. Without `--data` it keeps everything in memory:
 | `--port P` | `7379` | Port, 0..65535 (`0` picks a free one; the line below shows which) |
 | `--data DIR` | none | Turn on the WAL in `DIR` (created if needed). Without it nothing is saved |
 | `--wal-backend=vita` or `=walio` | `vita` | How WAL records reach the disk (see [walio](#the-walio-backend)) |
+| `--follow HOST:PORT` | none | Run as a read-only follower of the leader at HOST:PORT (needs `--data`; see the Replication section of [`PROTOCOL.md`](PROTOCOL.md)) |
+| `--help`, `-h` | | Print the usage and exit 0 (see [Help and version](#help-and-version)) |
+| `--version` | | Print the version and exit 0 |
 
 It prints `vitakv-server: listening on 127.0.0.1:7379` on stderr. A bad option
 exits with status 2.
@@ -130,7 +134,7 @@ Talk to it with `vitakv-cli`, either with one command as arguments or with
 commands on stdin (one connection for the whole session):
 
 ```sh
-vitakv-cli [--host H] [--port P] [--raw] [COMMAND [ARG...]]
+vitakv-cli [--host H] [--port P] [--raw] [--retry N] [--txn | --scan] [--help] [--version] [COMMAND [ARG...]]
 ```
 
 | Option | Default | Meaning |
@@ -138,13 +142,104 @@ vitakv-cli [--host H] [--port P] [--raw] [COMMAND [ARG...]]
 | `--host H` | `127.0.0.1` | Server host |
 | `--port P` | `7379` | Server port (1..65535) |
 | `--raw` | off | Print reply lines exactly as the server sent them |
+| `--scan` | off | Run a whole `SCAN`: start at cursor `0`, follow the returned cursors until `0`, and print every key once, one per line. The words after `--scan` are the `SCAN` options (`MATCH`, `PREFIX`, `START`, `END`, `COUNT`) |
+| `--txn` | off | Wrap the command, or all commands on stdin, in `BEGIN`/`COMMIT`. Retries the transaction on `ERR conflict` |
+| `--retry N` | `0` (`5` with `--txn`) | Retry a transaction that ends in `ERR conflict` up to N more times, N is 0..1000 |
 
-Options go before the command. Without `--raw`, `vitakv-cli` prints replies in
-the stdin CLI's style: it drops the `=` in front of values, shows `NIL` as
+`--txn` and `--scan` cannot be combined. Options go before the command.
+Without `--raw`, `vitakv-cli` prints replies in the stdin CLI's style: it drops the `=` in front of values, shows `NIL` as
 `(nil)`, and prints list items one per line (an empty list as `(empty)`).
 
-Exit status of `vitakv-cli`: 0 ok, 1 the single command given as arguments
-got `ERR`, 2 usage error, 3 connection problem.
+Exit status of `vitakv-cli`:
+
+- 0: ok.
+- 1: the single command given as arguments got `ERR`; with `--txn`, any
+  command got `ERR` (from arguments or stdin) or `COMMIT` failed; a
+  transaction block still got `ERR conflict` after its retries; or the server
+  refused the connection with `ERR max clients reached` (the CLI prints it and
+  stops instead of sending more). Without `--txn` or `--retry`, an `ERR` reply
+  in stdin mode does not change the exit status.
+- 2: usage error, including `BEGIN`, `COMMIT` or `ROLLBACK` inside `--txn`:
+  nothing is sent to the server.
+- 3: connection problem.
+
+#### `--scan`, `--txn` and `--retry`
+
+The examples below are real output from a server holding the keys `user:01`
+to `user:12` and `other`.
+
+`--scan` walks every page of a `SCAN` and prints only the keys, without the
+cursors:
+
+~~~sh
+./vitakv-cli --scan PREFIX user: COUNT 5
+user:01
+user:02
+user:03
+user:04
+user:05
+user:06
+user:07
+user:08
+user:09
+user:10
+user:11
+user:12
+~~~
+
+Here `COUNT 5` only sets the page size; the output has all 12 keys.
+
+`--txn` sends `BEGIN`, the commands and `COMMIT` on one connection, so it works
+with a command given as arguments too. The `BEGIN` and `COMMIT` replies are
+printed only when the `COMMIT` fails:
+
+~~~sh
+./vitakv-cli --txn INCR visits
+1
+printf 'SET a 1\nINCR a\nGET a\n' | ./vitakv-cli --txn
+OK
+2
+2
+~~~
+
+`--txn` adds `BEGIN` and `COMMIT` itself, so `BEGIN`, `COMMIT` and `ROLLBACK` are
+not allowed in its input. If one appears, `vitakv-cli` prints an error and the
+usage line, exits with status 2, and sends nothing. It retries the whole
+transaction up to 5 times when `COMMIT` gets `ERR conflict`; `--retry N`
+changes that number.
+
+Without `--txn`, `--retry N` works on transactions written out in stdin mode.
+From an outermost `BEGIN` to the matching `COMMIT` or `ROLLBACK`, the commands
+are collected and sent together. If that `COMMIT` gets `ERR conflict`, the
+whole block is sent again, up to N more times. Only the replies of the last
+attempt are printed, and each retry prints
+`vitakv-cli: conflict, retrying transaction (i/N)` on stderr. Without
+`--retry`, stdin transactions are not retried. Commands outside a transaction
+are sent as usual.
+
+#### Help and version
+
+All three programs accept `--help` (or `-h`) and `--version`. Both print to
+stdout and exit with status 0. The output below is from binaries built from
+`main`:
+
+```sh
+./vitakv-server --version
+vitakv-server 2.0.0-rc.2 (vita 26dacf2)
+./vitakv-cli --help
+usage: vitakv-cli [--host H] [--port P] [--raw] [--retry N] [--txn | --scan] [--help] [--version] [COMMAND [ARG...]]
+vitakv-cli 2.0.0-rc.2 (vita 26dacf2)
+Docs: README.md and PROTOCOL.md in the release package.
+```
+
+`--version` prints the program name, the vitakv version and the Vita commit it
+was built with. The version comes from `number()` in `src/version.vita`, the
+same value `INFO` reports as `version` and the release tag without its `v`.
+`--help` prints the usage line, then the same version line, then a pointer to
+the docs. `vitakv --version` prints `vitakv 2.0.0-rc.2 (vita 26dacf2)`.
+
+Any other unknown option is still an error: the program prints a message and
+its usage line to stderr and exits with status 2.
 
 ### Example session
 
@@ -279,7 +374,8 @@ A> GET balance
 
 Transactions belong to one connection, so to use `BEGIN` ... `COMMIT` with
 `vitakv-cli`, send the commands on stdin. A command given as arguments opens its
-own connection.
+own connection. With `--txn`, one command given
+as arguments can run inside a transaction as well (see above).
 
 One more detail: a command given as arguments sends each argument as one
 protocol field, joined by TABs. `vitakv-cli SET greeting hello world` stores
@@ -418,7 +514,7 @@ hello
 1
 ```
 
-`vitakv [--data DIR] [--wal-backend=vita|walio]` reads one command per line
+`vitakv [--data DIR] [--wal-backend=vita|walio] [--help] [--version]` reads one command per line
 from stdin. Words are separated by spaces. Its replies differ from the
 protocol: values have no `=`, a missing key is `(nil)`, `SNAPSHOT` replies
 `SNAPSHOT 1`, and `SAVE`/`LOAD` reply `OK N` (see "Differences from the
@@ -470,7 +566,7 @@ MODE=run WALIO=1 tests/crash/run_crash.sh      # interpreter, walio backend
 | `OPS`, `MAX_DELAY` | `3000`, `0.01` (`0.4` with `MODE=run`) | Writes per burst, and the longest wait in seconds before the kill |
 
 CI (`.github/workflows/ci.yml`) runs on every PR and on every push to `main`.
-It has 10 jobs, and all of them are required to merge:
+It runs 14 checks (jobs and matrix entries), and all 14 are required to merge:
 
 - `Build vitac` at `VITA_REF`
 - `Tests` at native `-O0` and `-O2`: the cases and the unit tests
@@ -479,6 +575,8 @@ It has 10 jobs, and all of them are required to merge:
 - `walio FFI backend` at `-O0` and `-O2`: `WALIO=1` cases, `WALIO=1` server e2e,
   `dirsync.sh`, `appendfail.sh`, and `kill -9` with walio (native 30 rounds,
   interpreter 5)
+- `Replication` at native `-O2`, native `-O0`, interpreter and `walio -O2`:
+  the leader/follower tests (`tests/repl/run_repl_tests.sh`)
 - `kill -9 recovery` at native `-O2` (100 rounds), native `-O0` (50) and
   interpreter (10). A failure uploads an artifact with the seed, the vitakv
   and Vita commits and the data dir
@@ -533,6 +631,7 @@ src/server.vita      vitakv-server: TCP, poll loop, per-connection buffers
 src/proto.vita       PROTOCOL.md command handling, transactions, conflicts, expiry
 src/scan.vita        SCAN: key order, glob matching, cursors
 src/vitakv_cli.vita  vitakv-cli: TCP client
+src/version.vita     vitakv version, printed by --version and INFO
 src/wire.vita        request/reply conversion used by vitakv-cli
 src/main.vita        legacy stdin CLI
 src/cli.vita         stdin CLI command parsing
@@ -558,6 +657,7 @@ run_tests.sh         runs every case in both modes
 PROTOCOL.md          wire protocol (source of truth)
 ARCHITECTURE.md      how vitakv works inside
 ROADMAP.md           v2 milestones
+CHANGELOG.md         changes in each release
 TEST_PLAN.md         test plan
 VITA_REF             pinned Vita commit
 VITA_NOTES.md        language oddities we found
@@ -568,7 +668,7 @@ VITA_NOTES.md        language oddities we found
 - Work on a branch and open a pull request. Croissant reviews and
   squash-merges.
 - CI must be green. `main` is protected: a PR must be up to date with `main`
-  and pass all 10 required CI jobs.
+  and pass all 14 required CI checks.
 - Keep commits small and focused, and add a test for new behavior. If you
   change the wire protocol, update [`PROTOCOL.md`](PROTOCOL.md) in the same PR.
 - Found something odd in Vita? Add a VN entry to
