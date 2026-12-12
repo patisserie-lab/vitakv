@@ -114,7 +114,7 @@ Only a walio build accepts `--wal-backend=walio`. A pure build exits 2 with
 Start the server. Without `--data` it keeps everything in memory:
 
 ```sh
-./vitakv-server [--host H] [--port P] [--data DIR] [--wal-backend=vita|walio]
+./vitakv-server [--host H] [--port P] [--data DIR] [--wal-backend=vita|walio] [--follow HOST:PORT] [--help] [--version]
 ```
 
 | Option | Default | Meaning |
@@ -123,6 +123,9 @@ Start the server. Without `--data` it keeps everything in memory:
 | `--port P` | `7379` | Port, 0..65535 (`0` picks a free one; the line below shows which) |
 | `--data DIR` | none | Turn on the WAL in `DIR` (created if needed). Without it nothing is saved |
 | `--wal-backend=vita` or `=walio` | `vita` | How WAL records reach the disk (see [walio](#the-walio-backend)) |
+| `--follow HOST:PORT` | none | Run as a read-only follower of the leader at HOST:PORT (needs `--data`; see the Replication section of [`PROTOCOL.md`](PROTOCOL.md)) |
+| `--help`, `-h` | | Print the usage and exit 0 (see [Help and version](#help-and-version)) |
+| `--version` | | Print the version and exit 0 |
 
 It prints `vitakv-server: listening on 127.0.0.1:7379` on stderr. A bad option
 exits with status 2.
@@ -131,7 +134,7 @@ Talk to it with `vitakv-cli`, either with one command as arguments or with
 commands on stdin (one connection for the whole session):
 
 ```sh
-vitakv-cli [--host H] [--port P] [--raw] [--retry N] [--txn | --scan] [COMMAND [ARG...]]
+vitakv-cli [--host H] [--port P] [--raw] [--retry N] [--txn | --scan] [--help] [--version] [COMMAND [ARG...]]
 ```
 
 | Option | Default | Meaning |
@@ -213,6 +216,30 @@ attempt are printed, and each retry prints
 `vitakv-cli: conflict, retrying transaction (i/N)` on stderr. Without
 `--retry`, stdin transactions are not retried. Commands outside a transaction
 are sent as usual.
+
+#### Help and version
+
+All three programs accept `--help` (or `-h`) and `--version`. Both print to
+stdout and exit with status 0. The output below is from binaries built from
+`main`:
+
+```sh
+./vitakv-server --version
+vitakv-server 2.0.0-rc.2 (vita 26dacf2)
+./vitakv-cli --help
+usage: vitakv-cli [--host H] [--port P] [--raw] [--retry N] [--txn | --scan] [--help] [--version] [COMMAND [ARG...]]
+vitakv-cli 2.0.0-rc.2 (vita 26dacf2)
+Docs: README.md and PROTOCOL.md in the release package.
+```
+
+`--version` prints the program name, the vitakv version and the Vita commit it
+was built with. The version comes from `number()` in `src/version.vita`, the
+same value `INFO` reports as `version` and the release tag without its `v`.
+`--help` prints the usage line, then the same version line, then a pointer to
+the docs. `vitakv --version` prints `vitakv 2.0.0-rc.2 (vita 26dacf2)`.
+
+Any other unknown option is still an error: the program prints a message and
+its usage line to stderr and exits with status 2.
 
 ### Example session
 
@@ -487,7 +514,7 @@ hello
 1
 ```
 
-`vitakv [--data DIR] [--wal-backend=vita|walio]` reads one command per line
+`vitakv [--data DIR] [--wal-backend=vita|walio] [--help] [--version]` reads one command per line
 from stdin. Words are separated by spaces. Its replies differ from the
 protocol: values have no `=`, a missing key is `(nil)`, `SNAPSHOT` replies
 `SNAPSHOT 1`, and `SAVE`/`LOAD` reply `OK N` (see "Differences from the
@@ -604,6 +631,7 @@ src/server.vita      vitakv-server: TCP, poll loop, per-connection buffers
 src/proto.vita       PROTOCOL.md command handling, transactions, conflicts, expiry
 src/scan.vita        SCAN: key order, glob matching, cursors
 src/vitakv_cli.vita  vitakv-cli: TCP client
+src/version.vita     vitakv version, printed by --version and INFO
 src/wire.vita        request/reply conversion used by vitakv-cli
 src/main.vita        legacy stdin CLI
 src/cli.vita         stdin CLI command parsing
