@@ -51,3 +51,15 @@ type (crash / wrong result / confusing error / slow), vita commit, minimal repro
 ## Notes on the fuzz model
 - `tests/fuzz/model.py` splits words on any whitespace, but vitakv splits on spaces only, so `SET t<TAB>x 1` gives OK in the model and `ERR key may not contain a tab` in vitakv. Keep tabs out of fuzz keys or make the model split on spaces.
 - The model has no SAVE/LOAD, so persistence stays in fixed cases only.
+- `model.py` covers the stdin CLI, which only has the M1 string commands.
+  Everything newer (M3 types, INCR*, TTL, M4 SCAN and snapshot isolation) is
+  modelled in `tests/fuzz/proto_model.py` and fuzzed over TCP:
+  - `tests/fuzz/run_proto_fuzz.sh` (#31): one connection, random script of
+    every command, each reply compared with the model, then kill -9 and the
+    store recovered from the WAL compared with the model's committed state.
+    Env: VITAC MODE=native|run OPT ITERATIONS SEED OPS ROUND ARTIFACTS STATS.
+  - `TARGET=server tests/crash/run_crash.sh`: kill -9 in the middle of a
+    pipelined burst of typed writes (`tests/crash/kill9_server.py`).
+  - No clock injection: TTLs are either >= 1 h (TTL/PTTL checked within
+    +-120 s) or a few ms followed by a 250 ms barrier before the key is read
+    again.
