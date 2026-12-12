@@ -28,6 +28,9 @@ session() {  # $1 = how to run the client ("run" or "nat")
   c KEYS
   c --raw KEYS
   c INFO
+  c SET empty ""
+  c GET empty
+  c --raw GET empty
   printf 'SET a hello world\nget a\n\nBEGIN\nDEL\ta\nROLLBACK\nGET a\nFROB x\nQUIT\nGET a\n' | c
   printf 'BYE\n' | c 2>&1
   c --port abc PING 2>&1

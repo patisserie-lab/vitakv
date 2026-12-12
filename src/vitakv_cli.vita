@@ -151,7 +151,7 @@ fn read_line(c: Conn) -> Got {
 }
 
 // One full reply (header plus list items), formatted for printing.
-// `out` is "" or lines separated by "\n" (no trailing newline).
+// `out` is one or more lines separated by "\n" (no trailing newline).
 @struct Replied { conn: Conn, head: str, items: str[], out: str }
 
 // A growable list. An unannotated `$` array variable keeps its first length
@@ -169,9 +169,6 @@ fn pushed(l: List, x: str) -> List {
 
 fn empty_list() -> List { List { a = [""; 0] } }
 
-fn add(out: str, line: str) -> str {
-    out.byte_len() == 0 ? { line }! { str::format("{}\n{}", out, line) }
-}
 
 fn reply(c: Conn, raw: bool) -> Replied {
     $g = read_line(c);
@@ -183,19 +180,26 @@ fn reply(c: Conn, raw: bool) -> Replied {
         ? g.line == "*0" { out = "(empty)"; }
         ? !g.line.starts("*") { out = wire::show(g.line, false); }
     };
+    // Every reply prints at least one line, and an empty value is a real
+    // (blank) line, so track whether `out` has a line yet instead of
+    // testing its length.
+    $has = raw || g.line == "*0" || !g.line.starts("*");
     $items = empty_list();
     $k: i64 = 0;
     * k < n {
         $item = read_line(c);
         c = item.conn;
         items = pushed(items, item.line);
-        out = add(out, raw ? { item.line }! { wire::show(item.line, true) });
+        $shown = raw ? { item.line }! { wire::show(item.line, true) };
+        out = has ? { str::format("{}\n{}", out, shown) }! { shown };
+        has = true;
         k += 1;
     }
     Replied { conn = c, head = g.line, items = items.a, out = out }
 }
 
-fn show_out(out: str) { ? out.byte_len() > 0 { io::writeln(out); } }
+// `out` is always at least one line; "" is one blank line (an empty value).
+fn show_out(out: str) { io::writeln(out); }
 
 fn verb(req: str) -> str { req.before("\t").upper() }
 
