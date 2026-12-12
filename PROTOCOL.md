@@ -285,6 +285,54 @@ after them, so clients should ignore fields they don't know.
 | `data_dir` | `/var/lib/vitakv` | `--data` directory, or empty when in-memory |
 | `sync` | `always` | WAL sync mode: `always`, `interval`, or `off` when in-memory |
 
+### Replication
+
+A server started with `--follow HOST:PORT --data DIR` is a **follower** of the
+leader at HOST:PORT (M5). Any server with `--data` can be a leader. There is
+no failover and no chaining (a follower does not accept followers).
+
+| Command | Reply |
+|---|---|
+| `ROLE` | Leader: `*3`, `=leader`, last WAL seq, number of followers. Follower: `*5`, `=follower`, leader `host:port`, `=connected` or `=connecting`, applied seq, last leader seq heard of |
+| `INFO<TAB>replication` | `*N` then one `=field<TAB>value` line per field. Leader: `role`, `seq`, `followers`, then `follower_<i>` with value `ack <seq> lag <records>` per follower. Follower: `role`, `leader`, `link`, `seq`, `leader_seq`, `lag` |
+
+A follower serves every read (including `SCAN`, `SNAPSHOT`, `SGET` and
+read-only transactions) and refuses every write with `ERR read only`: `SET`,
+`DEL`, `INCR`, `DECR`, `INCRBY`, `DECRBY`, `LPUSH`, `RPUSH`, `LPOP`, `RPOP`,
+`HSET`, `HDEL`, `SADD`, `SREM`, `EXPIRE`, `PEXPIRE`, `PERSIST`, `RESTORE`,
+`LOAD`, also inside `BEGIN`. `COMPACT` and `SAVE` act on the follower's own files.
+
+**Stream.** Records are numbered by WAL seq (1, 2, ...), the same on the
+leader and every follower. The follower connects and sends `SYNC<TAB><seq>`, the
+last record it applied (0 when empty). The leader sends no `OK`, only stream
+lines, and keeps the connection as a replica:
+
+| Line (leader to follower) | Meaning |
+|---|---|
+| `REC<TAB><seq><TAB><hex>` | One WAL record, hex of its payload. Sent for each record after the SYNC seq, then for each new record once it is synced on the leader. |
+| `SNAP<TAB><seq><TAB><hex>` | The whole store as of record seq (hex of the snapshot encoding). Sent instead of records when the follower needs records that `COMPACT` removed, or claims a seq beyond the leader's. |
+| `HB<TAB><seq>` | Heartbeat, about once a second, with the leader's last seq. |
+| `ERR ...` | SYNC refused (`ERR not a leader`, `ERR replication needs --data on the leader`). |
+
+The follower appends each record to its own WAL and syncs it before the
+record becomes visible to its clients (a snapshot is installed like
+`COMPACT`: snapshot file, then an empty log), and sends `ACK<TAB><seq>` after each
+batch. Records it already has are skipped; a gap drops the link. If the link
+breaks, or nothing arrives for 5 s, it reconnects with backoff (100 ms,
+doubling up to 2 s) and sends `SYNC` with its applied seq again, so it resumes
+after a restart or `kill -9` of either side.
+
+**Guarantees.** Replication is asynchronous: the leader replies `OK` once the
+write is synced to its own WAL and does not wait for followers. A follower
+only ever has a prefix of the leader's records, so its reads may be stale by
+the lag shown in `INFO<TAB>replication`. If the leader is lost for good, the
+writes its followers had not applied yet are lost with it (up to the lag), and
+nothing promotes a follower in M5. If the leader restarts with its data dir,
+nothing is lost and followers catch up. A leader restarted with an empty or
+different data dir is not detected: a follower ahead of it gets a snapshot
+(and drops its extra records), one behind it may silently diverge. A slow
+follower makes the leader buffer its stream in memory.
+
 ### Errors any command can get
 
 | Error | When |

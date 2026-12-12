@@ -56,29 +56,43 @@
     mod_keys: str[],
     mod_seqs: i64[],
     all_seq: i64,
+    // Replication (M5): follower mode, its leader and link state, the last
+    // leader seq it heard of; on a leader, records not yet sent to replica
+    // connections (feed) and each replica's acknowledged seq (acks, set by
+    // server.vita).
+    follower: bool,
+    leader: str,
+    link_up: bool,
+    leader_seq: usize,
+    feed: str,
+    acks: usize[],
 }
 
 // `begin_seq` and `base` (the committed store) are taken at the outermost
 // BEGIN.
-@struct Conn { db: db::Db, ops: str, marks: usize[], begin_seq: i64, begin_ms: i64, base: store::Store }
+// replica: the connection sent SYNC (a follower); ack: its last applied seq.
+@struct Conn { db: db::Db, ops: str, marks: usize[], begin_seq: i64, begin_ms: i64, base: store::Store, replica: bool, ack: usize }
 
 @struct Out { conn: Conn, shared: Shared, reply: str, close: bool }
 
 impl Shared {
     @fn new(committed: store::Store, wal: wal::Wal, data_dir: str) -> Shared {
         .{ committed = committed, snaps = db::Snaps::NoSnap, next_id = 1, wal = wal, data_dir = data_dir,
-           seq = 0i64, mod_keys = [""; 0], mod_seqs = [0i64; 0], all_seq = 0i64 }
+           seq = 0i64, mod_keys = [""; 0], mod_seqs = [0i64; 0], all_seq = 0i64,
+           follower = false, leader = "", link_up = false, leader_seq = 0, feed = "", acks = [0; 0] }
     }
 }
 
 impl Conn {
     // A new connection starts outside any transaction with the committed store.
     @fn new(sh: Shared) -> Conn {
-        .{ db = db::with_store(db::Db::new(), sh.committed), ops = "", marks = [0; 0], begin_seq = 0i64, begin_ms = 0i64, base = sh.committed }
+        .{ db = db::with_store(db::Db::new(), sh.committed), ops = "", marks = [0; 0], begin_seq = 0i64, begin_ms = 0i64, base = sh.committed,
+           replica = false, ack = 0 }
     }
     // A placeholder with an empty store (not tied to a Shared).
     @fn blank() -> Conn {
-        .{ db = db::Db::new(), ops = "", marks = [0; 0], begin_seq = 0i64, begin_ms = 0i64, base = store::Store::empty() }
+        .{ db = db::Db::new(), ops = "", marks = [0; 0], begin_seq = 0i64, begin_ms = 0i64, base = store::Store::empty(),
+           replica = false, ack = 0 }
     }
 }
 
@@ -223,7 +237,10 @@ fn log_change(sh: Shared, payload: str) -> Logged {
     $p = payload == "STATE" ? { wal::state_payload(sh.committed) }! { payload };
     $d = wal::append(sh.wal, p);
     sh.wal = d.wal;
-    Logged { shared = sh, ok = d.err.byte_len() == 0 }
+    $ok = d.err.byte_len() == 0;
+    // Durable here, so it may go to followers (server.vita drains feed).
+    ? ok { sh.feed = str::format("{}{}", sh.feed, wal::rec_line(wal::last_seq(sh.wal), p)); }
+    Logged { shared = sh, ok = ok }
 }
 
 // A write outside a transaction: publish `next` as committed and log it.
@@ -753,6 +770,181 @@ fn do_info(c: Conn, sh: Shared, clients: usize) -> Out {
     out(c, sh, r)
 }
 
+// ---- replication (M5, PROTOCOL.md "Replication") --------------------
+//
+// Leader side: a follower's connection sends SYNC <seq> (its last applied
+// record). The reply is the records after seq from wal.log, or one SNAP line
+// with the whole committed store when those records were compacted away or
+// the follower is ahead of the leader. From then on server.vita sends it
+// every new record (feed) and a heartbeat; the follower answers ACK <seq>.
+// Follower side: feed_line applies one line from the leader, durably (its
+// own WAL, same seq numbers) before it becomes visible. A follower refuses
+// writes with ERR read only. Replication is asynchronous: the leader replies
+// OK once its own WAL is synced, without waiting for followers.
+
+@fn is_replica(c: Conn) -> bool { c.replica }
+@fn ack_of(c: Conn) -> usize { c.ack }
+@fn is_follower(sh: Shared) -> bool { sh.follower }
+@fn last_seq(sh: Shared) -> usize { wal::last_seq(sh.wal) }
+@fn feed(sh: Shared) -> str { sh.feed }
+@fn clear_feed(sh: Shared) -> Shared { sh.feed = ""; sh }
+@fn set_acks(sh: Shared, acks: usize[]) -> Shared { sh.acks = acks; sh }
+@fn follow(sh: Shared, leader: str) -> Shared { sh.follower = true; sh.leader = leader; sh }
+@fn set_link(sh: Shared, up: bool) -> Shared { sh.link_up = up; sh }
+
+// Commands a follower refuses.
+fn writes(verb: str) -> bool {
+    verb => {
+        "SET" => true,
+        "DEL" => true,
+        "INCR" => true,
+        "DECR" => true,
+        "INCRBY" => true,
+        "DECRBY" => true,
+        "LPUSH" => true,
+        "RPUSH" => true,
+        "LPOP" => true,
+        "RPOP" => true,
+        "HSET" => true,
+        "HDEL" => true,
+        "SADD" => true,
+        "SREM" => true,
+        "EXPIRE" => true,
+        "PEXPIRE" => true,
+        "PERSIST" => true,
+        "RESTORE" => true,
+        "LOAD" => true,
+        _ => false,
+    }
+}
+
+fn parse_seq(text: str) -> Result<usize, str> {
+    i64::parse(text) => {
+        Result::Ok(n) => n >= 0i64 ? { Result::Ok(usize::from(n)) }! { Result::Err("negative") },
+        Result::Err(e) => Result::Err(e),
+    }
+}
+
+fn do_sync(c: Conn, sh: Shared, f: str[]) -> Out {
+    ? f.len() != 2 { return usage(c, sh, "SYNC seq"); }
+    ? sh.follower { return out(c, sh, err("not a leader")); }
+    ? !sh.wal.on { return out(c, sh, err("replication needs --data on the leader")); }
+    ? db::depth(c.db) > 0 { return out(c, sh, err("not allowed inside a transaction")); }
+    $from = parse_seq(f[1]);
+    ? from.is_err() { return usage(c, sh, "SYNC seq"); }
+    $last = wal::last_seq(sh.wal);
+    $reply = "";
+    $snap = from.unwrap() > last;
+    ? !snap {
+        wal::since(sh.wal, from.unwrap()) => {
+            Result::Ok(lines) => { reply = lines; },
+            Result::Err(_) => { snap = true; },
+        };
+    }
+    ? snap { reply = wal::snap_line(last, sh.committed); }
+    c.replica = true;
+    c.ack = snap ? { 0 }! { from.unwrap() };
+    out(c, sh, reply)
+}
+
+fn do_ack(c: Conn, sh: Shared, f: str[]) -> Out {
+    ? !c.replica { return out(c, sh, err("ACK without SYNC")); }
+    ? f.len() == 2 {
+        parse_seq(f[1]) => {
+            Result::Ok(n) => { c.ack = n; },
+            Result::Err(_) => {},
+        };
+    }
+    out(c, sh, "")
+}
+
+fn link_text(sh: Shared) -> str { sh.link_up ? { "connected" }! { "connecting" } }
+
+fn lag(ahead: usize, behind: usize) -> usize { ahead > behind ? { ahead - behind }! { 0 } }
+
+// ROLE: *3 leader, last seq, followers | *5 follower, leader, link,
+// applied seq, last leader seq heard of.
+fn do_role(c: Conn, sh: Shared) -> Out {
+    $last = wal::last_seq(sh.wal);
+    sh.follower ? {
+        out(c, sh, str::format("*5\n=follower\n={}\n={}\n={}\n={}\n", sh.leader, link_text(sh), last, sh.leader_seq))
+    }! {
+        out(c, sh, str::format("*3\n=leader\n={}\n={}\n", last, sh.acks.len()))
+    }
+}
+
+fn do_info_repl(c: Conn, sh: Shared) -> Out {
+    $last = wal::last_seq(sh.wal);
+    sh.follower ? {
+        out(c, sh, str::format("*6\n=role\tfollower\n=leader\t{}\n=link\t{}\n=seq\t{}\n=leader_seq\t{}\n=lag\t{}\n",
+            sh.leader, link_text(sh), last, sh.leader_seq, lag(sh.leader_seq, last)))
+    }! {
+        $r = str::format("=role\tleader\n=seq\t{}\n=followers\t{}\n", last, sh.acks.len());
+        * i: 0usize..sh.acks.len() {
+            r = str::format("{}=follower_{}\tack {} lag {}\n", r, i, sh.acks[i], lag(last, sh.acks[i]));
+        }
+        out(c, sh, str::format("*{}\n{}", 3 + sh.acks.len(), r))
+    }
+}
+
+// The result of one line from the leader: err is "" when it was fine
+// (otherwise the follower drops the link and reconnects); applied is true
+// when it changed the store.
+@struct Fed { shared: Shared, err: str, applied: bool }
+
+fn fed(sh: Shared, e: str, applied: bool) -> Fed { Fed { shared = sh, err = e, applied = applied } }
+
+fn apply_rec(sh: Shared, n: usize, hex: str) -> Fed {
+    $last = wal::last_seq(sh.wal);
+    ? n <= last { return fed(sh, "", false); }
+    ? n != last + 1 { return fed(sh, str::format("records {}..{} missing from the leader stream", last + 1, n - 1), false); }
+    $p = wal::from_hex(hex);
+    ? p.is_err() { return fed(sh, "bad record from leader", false); }
+    $next = wal::apply(sh.committed, p.unwrap()) => {
+        Result::Ok(s) => s,
+        Result::Err(e) => { return fed(sh, str::format("bad record {} from leader ({})", n, e), false); },
+    };
+    $d = wal::append(sh.wal, p.unwrap());
+    sh.wal = d.wal;
+    ? d.err.byte_len() > 0 { return fed(sh, str::format("cannot log record {} ({})", n, d.err), false); }
+    sh.committed = next;
+    fed(note_commit(sh, "\n"), "", true)
+}
+
+fn install_snap(sh: Shared, n: usize, hex: str) -> Fed {
+    $text = wal::from_hex(hex);
+    ? text.is_err() { return fed(sh, "bad snapshot from leader", false); }
+    $s = persist::decode(text.unwrap()) => {
+        Result::Ok(x) => x,
+        Result::Err(e) => { return fed(sh, str::format("bad snapshot from leader ({})", e), false); },
+    };
+    $d = wal::install(sh.wal, s, n);
+    sh.wal = d.wal;
+    $installed = wal::last_seq(sh.wal) == n;
+    ? installed { sh.committed = s; sh = note_commit(sh, "\n"); }
+    fed(sh, d.err.byte_len() > 0 ? { str::format("cannot install snapshot ({})", d.err) }! { "" }, installed)
+}
+
+@fn feed_line(sh: Shared, line: str) -> Fed {
+    ? line.starts("ERR") { return fed(sh, str::format("leader replied {}", line), false); }
+    $f = fields(line);
+    ? f.len() < 2 { return fed(sh, "unexpected line from leader", false); }
+    $seq = parse_seq(f[1]);
+    ? seq.is_err() { return fed(sh, "bad sequence number from leader", false); }
+    $n = seq.unwrap();
+    ? f[0] == "HB" && f.len() == 2 {
+        ? n > sh.leader_seq { sh.leader_seq = n; }
+        return fed(sh, "", false);
+    }
+    ? f.len() != 3 { return fed(sh, "unexpected line from leader", false); }
+    ? f[0] == "SNAP" || (f[0] == "REC" && n > sh.leader_seq) { sh.leader_seq = n; }
+    f[0] => {
+        "REC" => apply_rec(sh, n, f[2]),
+        "SNAP" => install_snap(sh, n, f[2]),
+        _ => fed(sh, "unexpected line from leader", false),
+    }
+}
+
 // Run one request line for connection `c`. `clients` is the open connection
 // count for INFO.
 @fn exec(c: Conn, sh: Shared, raw: str, clients: usize) -> Out {
@@ -764,6 +956,7 @@ fn do_info(c: Conn, sh: Shared, clients: usize) -> Out {
     c = sync_view(c, sh);
     $f = fields(line);
     $verb = f[0].upper();
+    ? sh.follower && writes(verb) { return out(c, sh, err("read only")); }
     verb => {
         "SET" => do_set(c, sh, f, line),
         "GET" => do_get(c, sh, f),
@@ -808,7 +1001,12 @@ fn do_info(c: Conn, sh: Shared, clients: usize) -> Out {
         "LOAD" => do_load(c, sh, line),
         "COMPACT" => do_compact(c, sh),
         "PING" => out(c, sh, "PONG\n"),
-        "INFO" => do_info(c, sh, clients),
+        "INFO" => f.len() == 1 ? { do_info(c, sh, clients) }! {
+            f.len() == 2 && f[1].upper() == "REPLICATION" ? { do_info_repl(c, sh) }! { usage(c, sh, "INFO [replication]") }
+        },
+        "ROLE" => do_role(c, sh),
+        "SYNC" => do_sync(c, sh, f),
+        "ACK" => do_ack(c, sh, f),
         "QUIT" => Out { conn = c, shared = sh, reply = "OK\n", close = true },
         _ => out(c, sh, err("unknown command")),
     }

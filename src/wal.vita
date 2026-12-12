@@ -593,3 +593,61 @@ fn migrate(w: Wal, base: usize) {
     ? w.bad { die("cannot open wal.log for appending"); }
     Opened { wal = w, store = res.store, replayed = res.replayed }
 }
+
+
+// ---- replication (M5) -------------------------------------------------
+//
+// The leader sends records to followers as text lines (PROTOCOL.md,
+// "Replication"): REC <TAB> seq <TAB> hex(payload), or SNAP <TAB> seq <TAB>
+// hex(persist::encode(store)) when the records a follower needs are gone.
+
+// The sequence number of the last record (0 when there is none).
+@fn last_seq(w: Wal) -> usize { w.next - 1 }
+
+@fn rec_line(seq: usize, payload: str) -> str { str::format("REC\t{}\t{}\n", seq, hex_of(payload)) }
+
+@fn snap_line(seq: usize, s: store::Store) -> str { str::format("SNAP\t{}\t{}\n", seq, hex_of(persist::encode(s))) }
+
+@fn from_hex(text: str) -> Result<str, str> { unhex(text) }
+
+// The records after "from", read back from wal.log, as REC lines. Err when
+// they are not all there (compacted away, or the log cannot be read): the
+// leader then sends a snapshot instead.
+@fn since(w: Wal, from: usize) -> Result<str, str> {
+    ? !w.on { return Result::Err("no log"); }
+    ? from < w.base { return Result::Err("compacted"); }
+    ? from + 1 >= w.next { return Result::Ok(""); }
+    $d = file::read_bytes(log_path(w)) => {
+        Result::Ok(b) => b.freeze(),
+        Result::Err(e) => { return Result::Err(e); },
+    };
+    $out = bytes::Buffer::empty();
+    $expected = from + 1;
+    $off: usize = 0;
+    * off < w.size && off < d.len() {
+        $r = parse_rec(d, off);
+        ? !r.ok { return Result::Err(r.why); }
+        ? r.seq >= expected {
+            ? r.seq != expected { return Result::Err("records missing"); }
+            out.append(bytes::Bytes::from_utf8(rec_line(r.seq, r.payload)));
+            expected += 1;
+        }
+        off = r.end;
+    }
+    expected == w.next ? { out.to_utf8() }! { Result::Err("records missing") }
+}
+
+// Follower: replace the whole state with a snapshot taken at record "seq"
+// (a snapshot file with base seq and an empty wal.log, as after COMPACT).
+// When the snapshot cannot be written nothing changes.
+@fn install(w: Wal, s: store::Store, seq: usize) -> Done {
+    $old = w.next;
+    w.next = seq + 1;
+    $d = compact(w, s);
+    ? d.err.byte_len() > 0 && d.wal.base != seq {
+        $back = d.wal;
+        back.next = old;
+        return Done { wal = back, err = d.err };
+    }
+    d
+}
