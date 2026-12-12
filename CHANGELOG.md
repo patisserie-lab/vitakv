@@ -7,6 +7,15 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- CI: every `apt-get` in the workflows now runs with `-o Acquire::Retries=3`,
+  so transient mirror errors are retried (#106).
+
+## [2.0.0-rc.2] - 2026-12-12
+
+Second release candidate of vitakv v2.
+
 ### Added
 
 - `vitakv-cli` options for SCAN and transactions (#95):
@@ -39,10 +48,25 @@ and this project uses [Semantic Versioning](https://semver.org/).
   `src/version.vita`, including `-rc.N` (`2.0.0-rc.2` now; it was `2.0.0`)
   (#100).
 
+### Testing and CI
+
+- Nightly fuzz workflow (`.github/workflows/nightly-fuzz.yml`): runs the protocol (#31),
+  isolation (#35) and robustness (#23) server fuzzers at 03:00 (Asia/Bangkok).
+  A failed scheduled or manual run opens or updates an issue labelled
+  `nightly-fuzz` (#101).
+- Isolation fuzzer: a round whose history check hits the 2048-state cap is
+  reported as SKIP instead of FAIL. Every FAIL or SKIP prints a `reproduce:`
+  line with the seed, round and mode, and `REPRO.txt` in the artifacts gets
+  the same line (#102).
+
 ### Documentation
 
 - VITA_NOTES: VN-031, reassigning an unannotated `$` array variable to an
   array of a different length passes `vitac check` but stops at runtime (#95).
+- `CHANGELOG.md` added (#98).
+- README: 14 required CI checks instead of `10 required CI jobs` (#99);
+  `vitakv-cli` `--scan`, `--txn` and `--retry` documented (#104); `--help` and
+  `--version` documented (#105).
 
 ## [2.0.0-rc.1] - 2026-12-12
 
@@ -164,5 +188,6 @@ snapshots, nested transactions and `SAVE`/`LOAD`. It was never tagged, so
 there is no v1 release. Its changes are in the commit history before the v2
 roadmap (#12).
 
-[Unreleased]: https://github.com/patisserie-lab/vitakv/compare/v2.0.0-rc.1...HEAD
+[Unreleased]: https://github.com/patisserie-lab/vitakv/compare/v2.0.0-rc.2...HEAD
+[2.0.0-rc.2]: https://github.com/patisserie-lab/vitakv/compare/v2.0.0-rc.1...v2.0.0-rc.2
 [2.0.0-rc.1]: https://github.com/patisserie-lab/vitakv/releases/tag/v2.0.0-rc.1
