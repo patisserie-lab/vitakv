@@ -7,10 +7,30 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `vitakv-cli` options for SCAN and transactions (#95):
+  - `--scan [MATCH p] [PREFIX p] [START k] [END k] [COUNT n]` runs a whole
+    `SCAN`, follows the cursors until `0` and prints every key once;
+  - `--txn` wraps the command, or all of stdin, in `BEGIN`/`COMMIT` and
+    retries on `ERR conflict` (5 times by default);
+  - `--retry N` (N is 0..1000) sets the number of retries, also for
+    transaction blocks written out in stdin mode.
+  - Exit status: with `--txn`, any command that gets `ERR` exits 1, from
+    arguments or stdin. `BEGIN`, `COMMIT` or `ROLLBACK` inside `--txn` exits 2
+    and nothing is sent. `ERR max clients reached` is printed, the CLI stops
+    and exits 1, in plain stdin mode too.
+  - An empty value prints as an empty line again.
+
 ### Changed
 
 - The protocol fuzzer checks the 1022-client limit (#79) instead of marking it
   as a known failure (#97).
+
+### Documentation
+
+- VITA_NOTES: VN-031, reassigning an unannotated `$` array variable to an
+  array of a different length passes `vitac check` but stops at runtime (#95).
 
 ## [2.0.0-rc.1] - 2026-12-12
 

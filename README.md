@@ -131,7 +131,7 @@ Talk to it with `vitakv-cli`, either with one command as arguments or with
 commands on stdin (one connection for the whole session):
 
 ```sh
-vitakv-cli [--host H] [--port P] [--raw] [COMMAND [ARG...]]
+vitakv-cli [--host H] [--port P] [--raw] [--retry N] [--txn | --scan] [COMMAND [ARG...]]
 ```
 
 | Option | Default | Meaning |
@@ -139,13 +139,80 @@ vitakv-cli [--host H] [--port P] [--raw] [COMMAND [ARG...]]
 | `--host H` | `127.0.0.1` | Server host |
 | `--port P` | `7379` | Server port (1..65535) |
 | `--raw` | off | Print reply lines exactly as the server sent them |
+| `--scan` | off | Run a whole `SCAN`: start at cursor `0`, follow the returned cursors until `0`, and print every key once, one per line. The words after `--scan` are the `SCAN` options (`MATCH`, `PREFIX`, `START`, `END`, `COUNT`) |
+| `--txn` | off | Wrap the command, or all commands on stdin, in `BEGIN`/`COMMIT`. Retries the transaction on `ERR conflict` |
+| `--retry N` | `0` (`5` with `--txn`) | Retry a transaction that ends in `ERR conflict` up to N more times, N is 0..1000 |
 
-Options go before the command. Without `--raw`, `vitakv-cli` prints replies in
-the stdin CLI's style: it drops the `=` in front of values, shows `NIL` as
+`--txn` and `--scan` cannot be combined. Options go before the command.
+Without `--raw`, `vitakv-cli` prints replies in the stdin CLI's style: it drops the `=` in front of values, shows `NIL` as
 `(nil)`, and prints list items one per line (an empty list as `(empty)`).
 
-Exit status of `vitakv-cli`: 0 ok, 1 the single command given as arguments
-got `ERR`, 2 usage error, 3 connection problem.
+Exit status of `vitakv-cli`:
+
+- 0: ok.
+- 1: the single command given as arguments got `ERR`; with `--txn`, any
+  command got `ERR` (from arguments or stdin) or `COMMIT` failed; a
+  transaction block still got `ERR conflict` after its retries; or the server
+  refused the connection with `ERR max clients reached` (the CLI prints it and
+  stops instead of sending more). Without `--txn` or `--retry`, an `ERR` reply
+  in stdin mode does not change the exit status.
+- 2: usage error, including `BEGIN`, `COMMIT` or `ROLLBACK` inside `--txn`:
+  nothing is sent to the server.
+- 3: connection problem.
+
+#### `--scan`, `--txn` and `--retry`
+
+The examples below are real output from a server holding the keys `user:01`
+to `user:12` and `other`.
+
+`--scan` walks every page of a `SCAN` and prints only the keys, without the
+cursors:
+
+~~~sh
+./vitakv-cli --scan PREFIX user: COUNT 5
+user:01
+user:02
+user:03
+user:04
+user:05
+user:06
+user:07
+user:08
+user:09
+user:10
+user:11
+user:12
+~~~
+
+Here `COUNT 5` only sets the page size; the output has all 12 keys.
+
+`--txn` sends `BEGIN`, the commands and `COMMIT` on one connection, so it works
+with a command given as arguments too. The `BEGIN` and `COMMIT` replies are
+printed only when the `COMMIT` fails:
+
+~~~sh
+./vitakv-cli --txn INCR visits
+1
+printf 'SET a 1\nINCR a\nGET a\n' | ./vitakv-cli --txn
+OK
+2
+2
+~~~
+
+`--txn` adds `BEGIN` and `COMMIT` itself, so `BEGIN`, `COMMIT` and `ROLLBACK` are
+not allowed in its input. If one appears, `vitakv-cli` prints an error and the
+usage line, exits with status 2, and sends nothing. It retries the whole
+transaction up to 5 times when `COMMIT` gets `ERR conflict`; `--retry N`
+changes that number.
+
+Without `--txn`, `--retry N` works on transactions written out in stdin mode.
+From an outermost `BEGIN` to the matching `COMMIT` or `ROLLBACK`, the commands
+are collected and sent together. If that `COMMIT` gets `ERR conflict`, the
+whole block is sent again, up to N more times. Only the replies of the last
+attempt are printed, and each retry prints
+`vitakv-cli: conflict, retrying transaction (i/N)` on stderr. Without
+`--retry`, stdin transactions are not retried. Commands outside a transaction
+are sent as usual.
 
 ### Example session
 
@@ -280,7 +347,8 @@ A> GET balance
 
 Transactions belong to one connection, so to use `BEGIN` ... `COMMIT` with
 `vitakv-cli`, send the commands on stdin. A command given as arguments opens its
-own connection.
+own connection. With `--txn`, one command given
+as arguments can run inside a transaction as well (see above).
 
 One more detail: a command given as arguments sends each argument as one
 protocol field, joined by TABs. `vitakv-cli SET greeting hello world` stores
