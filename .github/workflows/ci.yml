@@ -208,6 +208,46 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  repl:
+    name: Replication (${{ matrix.name }})
+    needs: vitac
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: native -O2, mode: native, opt: -O2, walio: "0" }
+          - { name: native -O0, mode: native, opt: -O0, walio: "0" }
+          - { name: interpreter, mode: run, opt: "", walio: "0" }
+          - { name: walio -O2, mode: native, opt: -O2, walio: "1" }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Clang/LLVM 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18 lld-18 libclang-rt-18-dev
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: vitac
+          path: vitac-bin
+
+      - name: Leader/follower e2e (tests/repl/run_repl_tests.sh)
+        env:
+          MODE: ${{ matrix.mode }}
+          OPT: ${{ matrix.opt }}
+          WALIO: ${{ matrix.walio }}
+        run: |
+          chmod +x vitac-bin/vitac
+          export SEED=$(( (RANDOM << 15) | RANDOM ))
+          echo "seed=$SEED vitakv=$GITHUB_SHA vita=$(cat VITA_REF) mode=$MODE opt=$OPT walio=$WALIO"
+          VITAC="$PWD/vitac-bin/vitac" bash tests/repl/run_repl_tests.sh
+
   kill9:
     name: kill -9 recovery (${{ matrix.name }})
     needs: vitac
