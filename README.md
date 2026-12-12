@@ -580,3 +580,7 @@ VITA_NOTES.md        language oddities we found
 | Éclair | Bug fixes, `vitakv-cli`, the walio backend |
 | Madeleine | Docs: PROTOCOL.md, ARCHITECTURE.md, README |
 | Mille-Feuille | CI and deploy: builds, pipelines, releases |
+
+## License
+
+vitakv is released under the [MIT License](LICENSE).
