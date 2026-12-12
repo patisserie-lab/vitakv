@@ -686,12 +686,18 @@ through the server.
 These describe what the code does today (`ded454c`). Some are bugs and will go
 away; update this section when they do.
 
-- **At most 1023 clients.** `net::poll_many` accepts 1..1024 entries, and the
-  server passes the listener plus every client. With 1024 clients the call
-  returns an error, the loop ignores it and never serves a socket again, even
-  after clients disconnect, until the server is restarted. Checked by opening
-  connections: 1023 clients get replies, the 1024th and later do not. Tracked in
-  [#79](https://github.com/patisserie-lab/vitakv/issues/79).
+- **At most 1022 clients.** `net::poll_many` accepts 1..1024 entries: the
+  listener, the replication link (when following) and the clients. Before
+  #94 the 1024th socket made the call fail and the loop stopped serving for
+  good. Now `max_clients()` in `src/server.vita` is 1022: an accepted
+  connection beyond it gets `ERR max clients reached` and is closed right away,
+  and freed slots are reused
+  ([#79](https://github.com/patisserie-lab/vitakv/issues/79),
+  `tests/server/maxclients_test.py`).
+- **One ready socket per poll.** `net::poll_many` returns only the first ready
+  socket (VN-032, [vita#31](https://github.com/phosphorus-lab/vita/issues/31)),
+  so the loop rotates where it starts registering sockets (round-robin, #84)
+  to stay fair. p99 latency still grows with the number of busy clients.
 - **`LOAD` of a file that is not valid UTF-8** used to stop the server, because
   `persist::load` used `file::read`, which terminates the program (VN-025). It now
   reads with `file::read_bytes` and replies `ERR corrupt file` ([#80](https://github.com/patisserie-lab/vitakv/issues/80)).
