@@ -14,7 +14,8 @@ updates, `Result` and enums, file I/O, TCP with `net::poll_many`, and the
 interpreter versus native code. Anything strange we hit in the language goes
 into [`VITA_NOTES.md`](VITA_NOTES.md). The plan for each milestone is in
 [`ROADMAP.md`](ROADMAP.md). To see how the pieces fit together, read
-[`ARCHITECTURE.md`](ARCHITECTURE.md).
+[`ARCHITECTURE.md`](ARCHITECTURE.md). Changes in each release are listed in
+[`CHANGELOG.md`](CHANGELOG.md).
 
 ## Features
 
@@ -558,6 +559,7 @@ run_tests.sh         runs every case in both modes
 PROTOCOL.md          wire protocol (source of truth)
 ARCHITECTURE.md      how vitakv works inside
 ROADMAP.md           v2 milestones
+CHANGELOG.md         changes in each release
 TEST_PLAN.md         test plan
 VITA_REF             pinned Vita commit
 VITA_NOTES.md        language oddities we found
