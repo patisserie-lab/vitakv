@@ -51,11 +51,13 @@ fn fail(s: store::Store, e: str) -> Res { Res { s = s, reply = "", err = e, chan
     }
 }
 
-// Checked before adding: vita arithmetic overflow stops the program.
+// Overflow is an error reply, not a crash: i64::checked_add (vita 26dacf2,
+// VN-029) returns Err on overflow.
 @fn add_checked(a: i64, b: i64) -> Result<i64, str> {
-    ? b > 0i64 && a > max_i64() - b { return Result::Err("increment or decrement would overflow"); }
-    ? b < 0i64 && a < min_i64() - b { return Result::Err("increment or decrement would overflow"); }
-    Result::Ok(a + b)
+    i64::checked_add(a, b) => {
+        Result::Ok(n) => Result::Ok(n),
+        Result::Err(_) => Result::Err("increment or decrement would overflow"),
+    }
 }
 
 fn incrby(s: store::Store, key: str, by_text: str) -> Res {
