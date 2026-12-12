@@ -18,6 +18,7 @@ if [ "${WALIO:-0}" = 1 ]; then
   echo "== server: native ${OPT:-(default)} --wal-backend=walio"
   python3 "$HERE/server_test.py" --server "$WORK/vitakv-server --wal-backend=walio" --cli "$WORK/vitakv-cli" || fail=1
   python3 "$HERE/types_test.py" --server "$WORK/vitakv-server --wal-backend=walio" || fail=1
+  python3 "$HERE/scan_test.py" --server "$WORK/vitakv-server --wal-backend=walio" || fail=1
   exit $fail
 fi
 "$VITAC" $OPT "$ROOT/src/server.vita" -o "$WORK/vitakv-server" || exit 2
@@ -27,7 +28,9 @@ if [ "$code" = 2 ] && grep -q "needs a walio build" "$WORK/err"; then echo "ok  
 echo "== server: native ${OPT:-(default)} --wal-backend=vita"
 python3 "$HERE/server_test.py" --server "$WORK/vitakv-server --wal-backend=vita" --cli "$WORK/vitakv-cli" || fail=1
 python3 "$HERE/types_test.py" --server "$WORK/vitakv-server --wal-backend=vita" || fail=1
+python3 "$HERE/scan_test.py" --server "$WORK/vitakv-server --wal-backend=vita" || fail=1
 echo "== server: interpreter"
 python3 "$HERE/server_test.py" --server "$VITAC run $ROOT/src/server.vita --" --cli "$WORK/vitakv-cli" || fail=1
 python3 "$HERE/types_test.py" --server "$VITAC run $ROOT/src/server.vita --" || fail=1
+python3 "$HERE/scan_test.py" --server "$VITAC run $ROOT/src/server.vita --" || fail=1
 exit $fail

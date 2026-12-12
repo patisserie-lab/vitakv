@@ -169,6 +169,8 @@ lines, the 1 MiB line limit, several clients at once, per-connection
 transactions, server-wide snapshots, and recovery from the WAL after
 `kill -9`. `tests/server/types_test.py` covers each data type: replies,
 `ERR wrong type`, transactions, and `kill -9` before and after `COMPACT`.
+`tests/server/scan_test.py` covers `SCAN` paging, filters and stability
+while other clients write.
 
 ### Unit tests
 
@@ -217,7 +219,7 @@ type replies `ERR wrong type`.
 | hash | `HSET`, `HGET`, `HDEL`, `HGETALL`, `HLEN` |
 | set | `SADD`, `SREM`, `SISMEMBER`, `SMEMBERS`, `SCARD` |
 | expiry (any key) | `EXPIRE`, `PEXPIRE`, `TTL`, `PTTL`, `PERSIST` |
-| any | `DEL`, `TYPE`, `KEYS`, `COUNT` |
+| any | `DEL`, `TYPE`, `KEYS`, `COUNT`, `SCAN` (cursor, `MATCH`/`PREFIX`/`START`/`END`/`COUNT`; stable under concurrent writes) |
 
 Expiry is lazy (every request first drops expired keys) plus a sweep about
 once a second; deadlines are absolute, so they hold across restarts.
@@ -240,6 +242,7 @@ src/wal.vita       write-ahead log, recovery, COMPACT
 src/server.vita    vitakv-server: TCP, poll loop
 src/proto.vita     PROTOCOL.md v1 command handling for the server
 src/ops.vita       typed write operations (shared by writes and transactions)
+src/scan.vita      key order, glob matching, SCAN cursors
 src/vitakv_cli.vita vitakv-cli: TCP client
 tests/server/      end-to-end server tests (raw sockets and vitakv-cli)
 tests/unit/        unit tests in vita for the src/ modules

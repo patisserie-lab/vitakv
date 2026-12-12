@@ -1,0 +1,90 @@
+// Unit tests for scan.vita: ordering, sort, glob, cursors, one SCAN step.
+#stdlib::io;
+#stdlib::process;
+#stdlib::string;
+#scan;
+
+@struct T { fails: i32 }
+
+fn check(t: T, name: str, got: str, want: str) -> T {
+    got == want ? { io::writeln(str::format("ok   {}", name)); }! {
+        io::writeln(str::format("FAIL {}\n  got:  {}\n  want: {}", name, got, want));
+        t.fails += 1;
+    };
+    t
+}
+
+fn joined(a: str[]) -> str {
+    $r = "";
+    * x: a { r = str::format("{}[{}]", r, x); }
+    r
+}
+
+fn g(p: str, s: str) -> str { str::format("{}", scan::glob(p, s)) }
+
+fn q(after: str, count: usize) -> scan::Query {
+    $a = after == "" ? { scan::After { start = true, key = "" } }! { scan::After { start = false, key = after } };
+    scan::Query { after = a, match_pat = "", has_match = false, prefix = "", start = "", end = "", has_end = false, count = count }
+}
+
+fn main() {
+    $t = T { fails = 0 };
+    t = check(t, "cmp less", str::format("{}", scan::key_cmp("abc", "abd")), "-1");
+    t = check(t, "cmp prefix first", str::format("{}", scan::key_cmp("ab", "abc")), "-1");
+    t = check(t, "cmp equal", str::format("{}", scan::key_cmp("x", "x")), "0");
+    t = check(t, "cmp bytes (Z < a)", str::format("{}", scan::key_cmp("a", "Z")), "1");
+    t = check(t, "cmp utf-8 after ascii", str::format("{}", scan::key_cmp("é", "z")), "1");
+    t = check(t, "cmp empty", str::format("{}", scan::key_cmp("", "a")), "-1");
+    t = check(t, "sort", joined(scan::sorted(["b", "a", "c", "ab", "", "B", "a"])), "[][B][a][a][ab][b][c]");
+    t = check(t, "sort empty", joined(scan::sorted([""; 0])), "");
+    t = check(t, "sort one", joined(scan::sorted(["z"])), "[z]");
+    $big = [""; 100];
+    * i: 0usize..100 { big[i] = str::format("k{}", (i * 37) % 100); }
+    $sb = scan::sorted(big);
+    $ok = true;
+    * i: 1usize..100 { ? scan::key_cmp(sb[i - 1], sb[i]) > 0 { ok = false; } }
+    t = check(t, "sort 100 ordered", str::format("{}", ok), "true");
+
+    t = check(t, "glob literal", g("abc", "abc"), "true");
+    t = check(t, "glob literal no", g("abc", "abd"), "false");
+    t = check(t, "glob star", g("user:*", "user:42"), "true");
+    t = check(t, "glob star empty", g("user:*", "user:"), "true");
+    t = check(t, "glob star middle", g("a*c", "abbbc"), "true");
+    t = check(t, "glob star backtrack", g("a*bc", "abcbc"), "true");
+    t = check(t, "glob star no", g("a*c", "abcd"), "false");
+    t = check(t, "glob only star", g("*", ""), "true");
+    t = check(t, "glob question", g("k?", "k1"), "true");
+    t = check(t, "glob question none", g("k?", "k"), "false");
+    t = check(t, "glob question utf-8", g("?x", "éx"), "true");
+    t = check(t, "glob escape", g("a\\*", "a*"), "true");
+    t = check(t, "glob escape literal", g("a\\*", "ab"), "false");
+    t = check(t, "glob two stars", g("*:*:*", "a:b:c"), "true");
+    t = check(t, "glob two stars no", g("*:*:*", "a:b"), "false");
+
+    t = check(t, "cursor roundtrip", scan::parse_cursor(scan::cursor_of("a b\té")).unwrap().key, "a b\té");
+    t = check(t, "cursor 0", str::format("{}", scan::parse_cursor("0").unwrap().start), "true");
+    t = check(t, "cursor bad", str::format("{}", scan::parse_cursor("zz").is_err()), "true");
+    t = check(t, "cursor bad hex", str::format("{}", scan::parse_cursor("kxyz").is_err()), "true");
+
+    $keys = ["d", "b", "a", "c", "e"];
+    $p1 = scan::step(keys, q("", 2usize));
+    t = check(t, "step 1", joined(p1.keys), "[a][b]");
+    t = check(t, "step 1 cursor", p1.cursor, scan::cursor_of("b"));
+    $p2 = scan::step(keys, q("b", 2usize));
+    t = check(t, "step 2", joined(p2.keys), "[c][d]");
+    $p3 = scan::step(keys, q("d", 2usize));
+    t = check(t, "step 3", joined(p3.keys), "[e]");
+    t = check(t, "step 3 done", p3.cursor, "0");
+    t = check(t, "exact page ends", scan::step(keys, q("c", 2usize)).cursor, "0");
+    // Cursor key deleted meanwhile: continue after it anyway.
+    t = check(t, "after deleted key", joined(scan::step(["a", "c"], q("b", 5usize)).keys), "[c]");
+    $f = q("", 10usize);
+    f.prefix = "user:"; f.start = "user:2"; f.end = "user:5"; f.has_end = true;
+    t = check(t, "prefix+range", joined(scan::step(["user:1", "user:2", "user:4", "user:5", "x", "user:3"], f).keys), "[user:2][user:3][user:4]");
+    $m = q("", 10usize);
+    m.match_pat = "*1*"; m.has_match = true;
+    t = check(t, "match", joined(scan::step(["a1", "b2", "c10", "d"], m).keys), "[a1][c10]");
+
+    io::writeln(str::format("{} failures", t.fails));
+    ? t.fails > 0 { process::exit(1); }
+}
